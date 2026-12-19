@@ -179,6 +179,8 @@ export interface EnvStatus {
   workerScriptPath: string | null;
   readyToUnpack: boolean;
   statusMessage: string;
+  bundledPythonReady?: boolean;
+  bundledPythonPath?: string | null;
 }
 
 export interface DecryptPluginInfo {

@@ -89,15 +89,17 @@ def transform_bundle(data: bytes, path: str) -> bytes:
 
 ```powershell
 .\scripts\package-release.ps1 -Version 1.0.0
-# 如需同时生成离线 Python wheel 包：
-.\scripts\package-release.ps1 -Version 1.0.0 -BuildOfflineWheels
 ```
 
-脚本会在 `dist/` 目录生成：
-- `UnityBundleUnpacker-v<ver>-win-x64-portable.zip`（.NET 10 自包含便携版）
-- `UnityBundleUnpacker-v<ver>-win-x64-slim.zip`（依赖系统 .NET 10 Desktop Runtime 的轻量版）
-- `UnityBundleUnpacker-v<ver>-cli-win-x64.zip`（独立命令行版）
-- `SHA256SUMS.txt`
+脚本会在 `dist/` 目录产出四份标准发布包（均同时包含桌面端 `UnityBundleUnpacker.exe` 与命令行 `UnityBundleUnpacker.Cli.exe`）及校验清单：
+
+- `UnityBundleUnpacker-v<ver>-win-x64-full.zip` — 全自包含便携版（内置 .NET 10 + 官方嵌入式 Python 3.12 + 预装 `UnityPy`/`Pillow` + `vgmstream`，开箱即用）
+- `UnityBundleUnpacker-v<ver>-win-x64-full-setup.exe` — 全自包含 Inno Setup 安装包（可选创建桌面快捷方式、添加文件夹/文件右键菜单、加入 `PATH`）
+- `UnityBundleUnpacker-v<ver>-win-x64-framework.zip` — 依赖框架便携版（需本机安装 .NET 10 Desktop Runtime 与 Python 3.10+）
+- `UnityBundleUnpacker-v<ver>-win-x64-framework-setup.exe` — 依赖框架 Inno Setup 安装包（同样支持可选桌面快捷方式、右键菜单与加入 `PATH`）
+- `SHA256SUMS.txt` — 全部产物的 SHA-256 校验值
+
+> 本地编译 `*-setup.exe` 需安装 Inno Setup 6（`ISCC.exe`）；推送 `v*` 标签至 GitHub 时，`.github/workflows/release.yml` 会自动安装 Inno Setup 并构建、校验、发布上述全部四份产物。
 
 ## 许可证
 

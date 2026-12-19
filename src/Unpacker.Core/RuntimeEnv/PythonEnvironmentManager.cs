@@ -7,9 +7,9 @@ using UnityBundleUnpacker.Core.Models;
 namespace UnityBundleUnpacker.Core.RuntimeEnv;
 
 /// <summary>
-/// Discovers system Python installations (never bundles Python), manages the isolated app venv
-/// under %LOCALAPPDATA%\UnityBundleUnpacker\venv, checks UnityPy/Pillow/vgmstream readiness,
-/// and discovers user decryptor plugins.
+/// Discovers bundled embedded Python (if shipped in Full self-contained builds) and system Python
+/// installations, manages the isolated app venv under %LOCALAPPDATA%\UnityBundleUnpacker\venv,
+/// checks UnityPy/Pillow/vgmstream readiness, and discovers user decryptor plugins.
 /// </summary>
 public sealed class PythonEnvironmentManager : IPythonEnvironmentService
 {
@@ -25,14 +25,17 @@ public sealed class PythonEnvironmentManager : IPythonEnvironmentService
     public string AppVenvPath { get; }
     public string AppVenvPythonPath { get; }
     public string UserPluginsDir { get; }
+    public string BundledPythonPath { get; }
 
-    public PythonEnvironmentManager(string? customAppDataRoot = null)
+    public PythonEnvironmentManager(string? customAppDataRoot = null, string? customBundledPythonPath = null)
     {
         AppDataRoot = customAppDataRoot
             ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UnityBundleUnpacker");
         AppVenvPath = Path.Combine(AppDataRoot, "venv");
         AppVenvPythonPath = Path.Combine(AppVenvPath, "Scripts", "python.exe");
         UserPluginsDir = Path.Combine(AppDataRoot, "plugins");
+        BundledPythonPath = customBundledPythonPath
+            ?? Path.Combine(AppContext.BaseDirectory, "runtime", "python", "python.exe");
     }
 
     public string? FindWorkerScriptPath()
@@ -168,21 +171,44 @@ public sealed class PythonEnvironmentManager : IPythonEnvironmentService
         var selectedSystem = probed.FirstOrDefault(c => c.Is64Bit && IsAtLeastVersion(c.Version, 3, 10))
                           ?? probed.FirstOrDefault();
 
+        PythonCandidate? bundledProbe = File.Exists(BundledPythonPath)
+            ? await ProbePythonAsync(BundledPythonPath, "内置嵌入式 Python", ct).ConfigureAwait(false)
+            : null;
+        bool bundledReady = bundledProbe is not null && bundledProbe.HasUnityPy && bundledProbe.HasPillow;
+
         PythonCandidate? venvProbe = File.Exists(AppVenvPythonPath)
             ? await ProbePythonAsync(AppVenvPythonPath, "应用私有 venv", ct).ConfigureAwait(false)
             : null;
 
         bool venvReady = venvProbe is not null && venvProbe.HasUnityPy && venvProbe.HasPillow;
 
+        PythonCandidate? customProbe = !string.IsNullOrWhiteSpace(customPythonPath)
+            ? probed.FirstOrDefault(c => c.Source == "自定义路径")
+            : null;
+
         string? activePython = null;
         string? unityPyVer = null;
         bool pillowReady = false;
+        bool usingBundled = false;
 
-        if (useSystemDirectly && selectedSystem is not null && selectedSystem.HasUnityPy && selectedSystem.HasPillow)
+        if (customProbe is not null && customProbe.HasUnityPy && customProbe.HasPillow)
+        {
+            activePython = customProbe.ExecutablePath;
+            unityPyVer = customProbe.UnityPyVersion;
+            pillowReady = true;
+        }
+        else if (useSystemDirectly && selectedSystem is not null && selectedSystem.HasUnityPy && selectedSystem.HasPillow)
         {
             activePython = selectedSystem.ExecutablePath;
             unityPyVer = selectedSystem.UnityPyVersion;
             pillowReady = true;
+        }
+        else if (bundledReady)
+        {
+            activePython = bundledProbe!.ExecutablePath;
+            unityPyVer = bundledProbe.UnityPyVersion;
+            pillowReady = true;
+            usingBundled = true;
         }
         else if (venvReady)
         {
@@ -192,25 +218,36 @@ public sealed class PythonEnvironmentManager : IPythonEnvironmentService
         }
         else if (selectedSystem is not null && selectedSystem.HasUnityPy && selectedSystem.HasPillow)
         {
-            // Fallback: system python already has UnityPy + Pillow ready to use right away!
+            // Fallback: system python already has UnityPy + Pillow ready to use right away
             activePython = selectedSystem.ExecutablePath;
             unityPyVer = selectedSystem.UnityPyVersion;
             pillowReady = true;
+        }
+
+        if (bundledProbe is not null && !probed.Any(p => p.ExecutablePath.Equals(bundledProbe.ExecutablePath, StringComparison.OrdinalIgnoreCase)))
+        {
+            probed.Insert(0, bundledProbe);
         }
 
         string? vgmPath = FindVgmstreamPath();
         string? workerPath = FindWorkerScriptPath();
         bool ready = activePython is not null && workerPath is not null;
 
+        string pyLabel = usingBundled
+            ? $"内置 Python {bundledProbe!.Version}"
+            : activePython is not null
+                ? $"Python ({Path.GetFileName(Path.GetDirectoryName(activePython))})"
+                : "Python";
+
         string msg = ready
-            ? $"环境就绪：Python ({Path.GetFileName(Path.GetDirectoryName(activePython))} / UnityPy {unityPyVer})" + (vgmPath is not null ? " + vgmstream" : "（未找到 vgmstream，Wwise 音频解码不可用）")
+            ? $"环境就绪：{pyLabel} / UnityPy {unityPyVer}" + (vgmPath is not null ? " + vgmstream" : "（未找到 vgmstream，Wwise 音频解码不可用）")
             : selectedSystem is null
-                ? "未检测到系统 Python 3.10+ (64位)，请先安装 Python 后重新检测。"
+                ? "未检测到内置或系统 Python 3.10+ (64位)，请先安装 Python 后重新检测。"
                 : "已检测到系统 Python，但尚未安装 UnityPy / Pillow，请点击「一键初始化环境」。";
 
         return new EnvStatus(
-            SystemPythonFound: selectedSystem is not null,
-            SelectedSystemPython: selectedSystem,
+            SystemPythonFound: selectedSystem is not null || bundledReady,
+            SelectedSystemPython: selectedSystem ?? bundledProbe,
             DetectedPythons: probed,
             AppVenvPath: AppVenvPath,
             AppVenvPythonPath: AppVenvPythonPath,
@@ -222,7 +259,9 @@ public sealed class PythonEnvironmentManager : IPythonEnvironmentService
             VgmstreamPath: vgmPath,
             WorkerScriptPath: workerPath,
             ReadyToUnpack: ready,
-            StatusMessage: msg
+            StatusMessage: msg,
+            BundledPythonReady: bundledReady,
+            BundledPythonPath: File.Exists(BundledPythonPath) ? BundledPythonPath : null
         );
     }
 

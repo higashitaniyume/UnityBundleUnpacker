@@ -170,6 +170,12 @@ export function RuntimeEnvPanel() {
         Resolved Paths
       </div>
       <div className="divide-y divide-border/40 text-[11px] ide-mono select-text">
+        {env?.bundledPythonPath && (
+          <div className="px-2.5 py-1.5">
+            <div className="text-muted-foreground">Bundled Python ({env.bundledPythonReady ? 'Ready' : 'Incomplete'})</div>
+            <div className="break-all text-emerald-400">{env.bundledPythonPath}</div>
+          </div>
+        )}
         <div className="px-2.5 py-1.5">
           <div className="text-muted-foreground">Active Python</div>
           <div className="break-all">{env?.activePythonPath ?? '-'}</div>

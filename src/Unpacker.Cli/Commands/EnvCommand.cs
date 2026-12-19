@@ -39,6 +39,10 @@ internal static class EnvCommand
             table.AddColumn("状态");
             table.AddColumn("路径 / 版本");
 
+            if (status.BundledPythonPath is not null)
+            {
+                table.AddRow("内置 Python", status.BundledPythonReady ? "[green]就绪[/]" : "[yellow]缺少依赖[/]", Markup.Escape(status.BundledPythonPath));
+            }
             table.AddRow("系统 Python", status.SystemPythonFound ? "[green]已检测[/]" : "[red]缺失[/]",
                 Markup.Escape(status.SelectedSystemPython is { } sp ? $"Python {sp.Version} ({(sp.Is64Bit ? "64位" : "32位")}) - {sp.ExecutablePath}" : "未找到 Python 3.10+ (64位)"));
             table.AddRow("私有 venv", status.AppVenvReady ? "[green]就绪[/]" : "[yellow]未初始化[/]", Markup.Escape(status.AppVenvPath));

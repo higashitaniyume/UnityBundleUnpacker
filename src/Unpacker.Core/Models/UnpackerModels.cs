@@ -165,7 +165,9 @@ public sealed record EnvStatus(
     string? VgmstreamPath,
     string? WorkerScriptPath,
     bool ReadyToUnpack,
-    string StatusMessage
+    string StatusMessage,
+    bool BundledPythonReady = false,
+    string? BundledPythonPath = null
 );
 
 public sealed record DecryptPluginInfo(

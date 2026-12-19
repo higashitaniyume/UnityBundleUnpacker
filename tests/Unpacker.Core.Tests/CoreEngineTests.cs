@@ -7,6 +7,7 @@ using UnityBundleUnpacker.Core.Audio;
 using UnityBundleUnpacker.Core.Browsing;
 using UnityBundleUnpacker.Core.Discovery;
 using UnityBundleUnpacker.Core.Indexing;
+using UnityBundleUnpacker.Core.RuntimeEnv;
 using UnityBundleUnpacker.Core.Settings;
 using Xunit;
 
@@ -253,5 +254,12 @@ public class CoreEngineTests
         {
             if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
         }
+    }
+
+    [Fact]
+    public void PythonEnvironmentManager_ResolvesDefaultBundledPythonPath()
+    {
+        var mgr = new PythonEnvironmentManager();
+        Assert.EndsWith(Path.Combine("runtime", "python", "python.exe"), mgr.BundledPythonPath);
     }
 }

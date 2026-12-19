@@ -1,0 +1,141 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version string for manual dry-run build (e.g. 1.0.0)"
+        required: false
+        default: "1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build & Package (win-x64)
+    runs-on: windows-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Set up Python 3.12 (x64)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12.10"
+          architecture: "x64"
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Set up Inno Setup 6
+        shell: pwsh
+        run: |
+          $compiler = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $compiler)) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          if (-not (Test-Path $compiler)) { throw "Inno Setup 6 compiler (ISCC.exe) not found." }
+          "INNO_COMPILER=$compiler" >> $env:GITHUB_ENV
+
+      - name: Resolve release version
+        id: meta
+        shell: pwsh
+        run: |
+          if ("${{ github.ref_type }}" -eq "tag") {
+            $tag = "${{ github.ref_name }}"
+            $ver = $tag -replace '^v', ''
+          } else {
+            $raw = "${{ inputs.version }}"
+            $ver = if ([string]::IsNullOrWhiteSpace($raw)) { "1.0.0" } else { $raw -replace '^v', '' }
+            $tag = "v$ver"
+          }
+          $safeVer = $ver -replace '[^0-9A-Za-z._-]', '-'
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "version=$safeVer" >> $env:GITHUB_OUTPUT
+
+      - name: Build, test, and package all 4 release artifacts
+        shell: pwsh
+        run: |
+          .\scripts\package-release.ps1 `
+            -Version "${{ steps.meta.outputs.version }}" `
+            -RequireInstaller `
+            -InnoCompilerPath "$env:INNO_COMPILER"
+
+      - name: Verify all 4 packages + SHA256SUMS.txt exist
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.meta.outputs.version }}"
+          $expected = @(
+            "UnityBundleUnpacker-v$ver-win-x64-full.zip",
+            "UnityBundleUnpacker-v$ver-win-x64-full-setup.exe",
+            "UnityBundleUnpacker-v$ver-win-x64-framework.zip",
+            "UnityBundleUnpacker-v$ver-win-x64-framework-setup.exe",
+            "SHA256SUMS.txt"
+          )
+          foreach ($name in $expected) {
+            $p = Join-Path "dist" $name
+            if (-not (Test-Path $p)) { throw "Missing expected release artifact: $p" }
+          }
+          Get-ChildItem dist | Select-Object Name, @{N='SizeMB';E={[math]::Round($_.Length/1MB,2)}} | Format-Table -AutoSize
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: UnityBundleUnpacker-v${{ steps.meta.outputs.version }}-win-x64
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Generate Release Notes
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          $repo = "${{ github.repository }}"
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $ver = "${{ steps.meta.outputs.version }}"
+          $base = "https://github.com/$repo/releases/download/$tag"
+          $notes = @(
+            "### 快捷下载"
+            ""
+            "**全自包含版（内置 .NET 10 + 嵌入式 Python + UnityPy + vgmstream + CLI，开箱即用）**"
+            "- Windows 安装包（推荐，可选右键菜单 / 加入 PATH）：[点这里下载]($base/UnityBundleUnpacker-v$ver-win-x64-full-setup.exe)"
+            "- Windows 便携压缩包：[点这里下载]($base/UnityBundleUnpacker-v$ver-win-x64-full.zip)"
+            ""
+            "**依赖框架版（含桌面端 + CLI + vgmstream，需本机已安装 .NET 10 Desktop Runtime 与 Python 3.10+）**"
+            "- Windows 安装包（可选右键菜单 / 加入 PATH）：[点这里下载]($base/UnityBundleUnpacker-v$ver-win-x64-framework-setup.exe)"
+            "- Windows 便携压缩包：[点这里下载]($base/UnityBundleUnpacker-v$ver-win-x64-framework.zip)"
+            ""
+            "**校验文件**"
+            "- SHA256SUMS.txt：[点这里下载]($base/SHA256SUMS.txt)"
+          ) -join "`n"
+          [System.IO.File]::WriteAllText("release-notes.md", $notes + "`n", (New-Object System.Text.UTF8Encoding($false)))
+
+      - name: Publish GitHub Release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          body_path: release-notes.md
+          generate_release_notes: false
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          fail_on_unmatched_files: true

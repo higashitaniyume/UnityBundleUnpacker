@@ -13,3 +13,4 @@ __pycache__/
 .venv/
 venv/
 tools/vgmstream/
+tools/python-embed/
