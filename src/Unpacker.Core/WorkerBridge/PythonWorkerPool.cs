@@ -1,0 +1,325 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using UnityBundleUnpacker.Core.Models;
+
+namespace UnityBundleUnpacker.Core.WorkerBridge;
+
+public sealed record WorkerDepSpec(
+    [property: JsonPropertyName("path")] string Path,
+    [property: JsonPropertyName("headerOffset")] int HeaderOffset
+);
+
+public sealed record WorkerJobRequest(
+    [property: JsonPropertyName("type")] string Type,
+    [property: JsonPropertyName("jobId")] int JobId,
+    [property: JsonPropertyName("bundlePath")] string BundlePath,
+    [property: JsonPropertyName("bundleName")] string BundleName,
+    [property: JsonPropertyName("relativePath")] string RelativePath,
+    [property: JsonPropertyName("headerOffset")] int HeaderOffset,
+    [property: JsonPropertyName("deps")] List<WorkerDepSpec> Deps,
+    [property: JsonPropertyName("catalogEntries")] List<CatalogAssetEntry> CatalogEntries,
+    [property: JsonPropertyName("outRoot")] string OutRoot,
+    [property: JsonPropertyName("exportTypes")] List<string> ExportTypes,
+    [property: JsonPropertyName("pngCompress")] int PngCompress,
+    [property: JsonPropertyName("keepStrippedBundles")] bool KeepStrippedBundles,
+    [property: JsonPropertyName("decryptPlugin")] string? DecryptPlugin
+);
+
+public sealed record WorkerErrorItem(
+    [property: JsonPropertyName("assetType")] string? AssetType,
+    [property: JsonPropertyName("pathId")] string? PathId,
+    [property: JsonPropertyName("message")] string Message
+);
+
+public sealed record WorkerJobResult(
+    int JobId,
+    string Bundle,
+    Dictionary<string, int> Exported,
+    Dictionary<string, int> Skipped,
+    Dictionary<string, int> ObjectTypes,
+    List<string> ExtractedBanks,
+    List<WorkerErrorItem> Errors,
+    bool WorkerCrashed
+);
+
+/// <summary>
+/// Supervises N persistent Python UnityPy worker processes communicating via NDJSON over stdin/stdout.
+/// Provides crash isolation (auto-respawns a dead worker without aborting the queue) and clean cancellation.
+/// </summary>
+public sealed class PythonWorkerPool : IAsyncDisposable
+{
+    private static readonly JsonSerializerOptions JsonOpts = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true
+    };
+
+    private readonly string _pythonExe;
+    private readonly string _workerScriptPath;
+    private readonly int _workerCount;
+    private readonly List<WorkerProcess> _workers = [];
+
+    public PythonWorkerPool(string pythonExe, string workerScriptPath, int workerCount)
+    {
+        _pythonExe = pythonExe;
+        _workerScriptPath = workerScriptPath;
+        _workerCount = Math.Max(1, workerCount);
+    }
+
+    public async Task<List<WorkerJobResult>> RunAllAsync(
+        IReadOnlyList<WorkerJobRequest> jobs,
+        Action<WorkerJobResult>? onJobCompleted,
+        CancellationToken ct)
+    {
+        if (jobs.Count == 0) return [];
+
+        int actualWorkers = Math.Min(_workerCount, jobs.Count);
+        var queue = new ConcurrentQueue<WorkerJobRequest>(jobs);
+        var results = new ConcurrentBag<WorkerJobResult>();
+
+        var tasks = new List<Task>(actualWorkers);
+        for (int i = 0; i < actualWorkers; i++)
+        {
+            int workerIndex = i;
+            tasks.Add(Task.Run(() => RunWorkerLoopAsync(workerIndex, queue, results, onJobCompleted, ct), ct));
+        }
+
+        await Task.WhenAll(tasks).ConfigureAwait(false);
+        return results.OrderBy(r => r.JobId).ToList();
+    }
+
+    private async Task RunWorkerLoopAsync(
+        int workerIndex,
+        ConcurrentQueue<WorkerJobRequest> queue,
+        ConcurrentBag<WorkerJobResult> results,
+        Action<WorkerJobResult>? onJobCompleted,
+        CancellationToken ct)
+    {
+        WorkerProcess? proc = null;
+        try
+        {
+            while (!ct.IsCancellationRequested && queue.TryDequeue(out var job))
+            {
+                if (proc is null || !proc.IsAlive)
+                {
+                    proc?.Dispose();
+                    proc = await SpawnWorkerAsync(ct).ConfigureAwait(false);
+                    lock (_workers) _workers.Add(proc);
+                }
+
+                WorkerJobResult res;
+                try
+                {
+                    res = await proc.ExecuteJobAsync(job, ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    proc.ForceKill();
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    // Worker crashed or protocol broke: isolate to this single bundle and respawn on next job
+                    string stderrTail = proc.GetStderrTail();
+                    string detail = string.IsNullOrWhiteSpace(stderrTail) ? ex.Message : $"{ex.Message} | stderr: {stderrTail}";
+                    proc.Dispose();
+                    proc = null;
+
+                    res = new WorkerJobResult(
+                        JobId: job.JobId,
+                        Bundle: job.RelativePath,
+                        Exported: new(),
+                        Skipped: new(),
+                        ObjectTypes: new(),
+                        ExtractedBanks: [],
+                        Errors: [new WorkerErrorItem("WORKER_CRASH", null, detail)],
+                        WorkerCrashed: true
+                    );
+                }
+
+                results.Add(res);
+                onJobCompleted?.Invoke(res);
+            }
+        }
+        finally
+        {
+            if (proc is not null)
+            {
+                await proc.ShutdownGracefullyAsync().ConfigureAwait(false);
+                proc.Dispose();
+            }
+        }
+    }
+
+    private async Task<WorkerProcess> SpawnWorkerAsync(CancellationToken ct)
+    {
+        var wp = new WorkerProcess(_pythonExe, _workerScriptPath);
+        await wp.StartAndWaitReadyAsync(ct).ConfigureAwait(false);
+        return wp;
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        lock (_workers)
+        {
+            foreach (var w in _workers)
+            {
+                w.ForceKill();
+                w.Dispose();
+            }
+            _workers.Clear();
+        }
+        return ValueTask.CompletedTask;
+    }
+
+    private sealed class WorkerProcess : IDisposable
+    {
+        private readonly string _pythonExe;
+        private readonly string _workerScriptPath;
+        private readonly ConcurrentQueue<string> _stderrLines = new();
+        private Process? _process;
+        private bool _disposed;
+
+        public WorkerProcess(string pythonExe, string workerScriptPath)
+        {
+            _pythonExe = pythonExe;
+            _workerScriptPath = workerScriptPath;
+        }
+
+        public bool IsAlive => _process is not null && !_process.HasExited;
+
+        public async Task StartAndWaitReadyAsync(CancellationToken ct)
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = _pythonExe,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardInputEncoding = new UTF8Encoding(false),
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8,
+                WorkingDirectory = Path.GetDirectoryName(_workerScriptPath) ?? AppContext.BaseDirectory
+            };
+            psi.ArgumentList.Add("-u");
+            psi.ArgumentList.Add(_workerScriptPath);
+            psi.Environment["PYTHONUTF8"] = "1";
+            psi.Environment["PYTHONIOENCODING"] = "utf-8";
+
+            _process = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start Python worker process.");
+            _process.ErrorDataReceived += (_, e) =>
+            {
+                if (e.Data is null) return;
+                _stderrLines.Enqueue(e.Data);
+                while (_stderrLines.Count > 30) _stderrLines.TryDequeue(out string? _);
+            };
+            _process.BeginErrorReadLine();
+
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(30));
+
+            string? line = await _process.StandardOutput.ReadLineAsync(timeoutCts.Token).ConfigureAwait(false);
+            if (line is null)
+            {
+                throw new InvalidOperationException($"Python worker exited before ready handshake. stderr: {GetStderrTail()}");
+            }
+
+            using var doc = JsonDocument.Parse(line);
+            string? type = doc.RootElement.TryGetProperty("type", out var t) ? t.GetString() : null;
+            if (type != "ready")
+            {
+                throw new InvalidOperationException($"Unexpected handshake from worker: {line}");
+            }
+        }
+
+        public async Task<WorkerJobResult> ExecuteJobAsync(WorkerJobRequest job, CancellationToken ct)
+        {
+            if (_process is null || _process.HasExited)
+                throw new InvalidOperationException("Worker process is not running.");
+
+            string json = JsonSerializer.Serialize(job, JsonOpts);
+            await _process.StandardInput.WriteLineAsync(json.AsMemory(), ct).ConfigureAwait(false);
+            await _process.StandardInput.FlushAsync(ct).ConfigureAwait(false);
+
+            string? line = await _process.StandardOutput.ReadLineAsync(ct).ConfigureAwait(false);
+            if (line is null)
+            {
+                throw new IOException($"Worker terminated unexpectedly while processing {job.RelativePath}.");
+            }
+
+            using var doc = JsonDocument.Parse(line);
+            var root = doc.RootElement;
+            string? mtype = root.TryGetProperty("type", out var te) ? te.GetString() : null;
+            if (mtype != "result")
+            {
+                throw new InvalidOperationException($"Unexpected worker message: {line}");
+            }
+
+            return new WorkerJobResult(
+                JobId: root.GetProperty("jobId").GetInt32(),
+                Bundle: root.GetProperty("bundle").GetString() ?? job.RelativePath,
+                Exported: root.TryGetProperty("exported", out var exEl)
+                    ? (JsonSerializer.Deserialize<Dictionary<string, int>>(exEl.GetRawText(), JsonOpts) ?? new())
+                    : new(),
+                Skipped: root.TryGetProperty("skipped", out var skEl)
+                    ? (JsonSerializer.Deserialize<Dictionary<string, int>>(skEl.GetRawText(), JsonOpts) ?? new())
+                    : new(),
+                ObjectTypes: root.TryGetProperty("objectTypes", out var otEl)
+                    ? (JsonSerializer.Deserialize<Dictionary<string, int>>(otEl.GetRawText(), JsonOpts) ?? new())
+                    : new(),
+                ExtractedBanks: root.TryGetProperty("extractedBanks", out var ebEl)
+                    ? (JsonSerializer.Deserialize<List<string>>(ebEl.GetRawText(), JsonOpts) ?? [])
+                    : [],
+                Errors: root.TryGetProperty("errors", out var erEl)
+                    ? (JsonSerializer.Deserialize<List<WorkerErrorItem>>(erEl.GetRawText(), JsonOpts) ?? [])
+                    : [],
+                WorkerCrashed: false
+            );
+        }
+
+        public async Task ShutdownGracefullyAsync()
+        {
+            if (_process is null || _process.HasExited) return;
+            try
+            {
+                await _process.StandardInput.WriteLineAsync("{\"type\":\"shutdown\"}").ConfigureAwait(false);
+                await _process.StandardInput.FlushAsync(CancellationToken.None).ConfigureAwait(false);
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                await _process.WaitForExitAsync(cts.Token).ConfigureAwait(false);
+            }
+            catch
+            {
+                ForceKill();
+            }
+        }
+
+        public void ForceKill()
+        {
+            try
+            {
+                if (_process is not null && !_process.HasExited)
+                    _process.Kill(entireProcessTree: true);
+            }
+            catch
+            {
+                // Ignore kill race
+            }
+        }
+
+        public string GetStderrTail() => string.Join(" | ", _stderrLines.TakeLast(6));
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            ForceKill();
+            _process?.Dispose();
+            _process = null;
+        }
+    }
+}

@@ -1,0 +1,379 @@
+using System.Diagnostics;
+using System.IO.Compression;
+using System.Text;
+using System.Text.Json;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using UnityBundleUnpacker.Core.Abstractions;
+using UnityBundleUnpacker.Core.Audio;
+using UnityBundleUnpacker.Core.Indexing;
+using UnityBundleUnpacker.Core.Models;
+using UnityBundleUnpacker.Core.RuntimeEnv;
+using UnityBundleUnpacker.Core.WorkerBridge;
+
+namespace UnityBundleUnpacker.Core.Scheduling;
+
+/// <summary>
+/// High-level end-to-end unpack orchestrator:
+///   1. Environment validation
+///   2. Optional local staging for ZIP / slow network drives
+///   3. Fast C# CAB indexing + chained dependency graph (or reuse pre-scan)
+///   4. Dependency-aware persistent Python UnityPy worker pool execution
+///   5. C# Wwise (.bnk/.pck/.wem) HIRC + vgmstream audio decoding
+///   6. Structured manifest generation
+/// </summary>
+public sealed class UnpackOrchestrator : IUnpackOrchestrator
+{
+    private readonly IPythonEnvironmentService _envManager;
+    private readonly IBundleIndexingService _indexer;
+    private readonly IWwiseAudioService _audioService;
+    private readonly ILogger<UnpackOrchestrator> _logger;
+
+    public UnpackOrchestrator(
+        IPythonEnvironmentService envManager,
+        IBundleIndexingService? indexer = null,
+        IWwiseAudioService? audioService = null,
+        ILogger<UnpackOrchestrator>? logger = null)
+    {
+        _envManager = envManager;
+        _indexer = indexer ?? new BundleIndexingService();
+        _audioService = audioService ?? new WwiseAudioService();
+        _logger = logger ?? NullLogger<UnpackOrchestrator>.Instance;
+    }
+
+    public async Task<UnpackSummary> RunAsync(
+        UnpackOptions options,
+        ScanResult? precomputedScan = null,
+        Action<UnpackProgressEvent>? onProgress = null,
+        CancellationToken ct = default)
+    {
+        var sw = Stopwatch.StartNew();
+
+        var env = await _envManager.InspectAsync(options.CustomPythonPath, options.UseSystemPythonDirectly, ct).ConfigureAwait(false);
+        if (!env.ReadyToUnpack || env.ActivePythonPath is null || env.WorkerScriptPath is null)
+        {
+            throw new InvalidOperationException(env.StatusMessage);
+        }
+
+        Directory.CreateDirectory(options.OutputDir);
+
+        string? stagingDir = null;
+        try
+        {
+            string effectiveInput = options.InputPath;
+            ScanResult scan;
+
+            // Handle ZIP or slow network drive local staging seamlessly
+            bool isZip = File.Exists(options.InputPath) && options.InputPath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
+            var (isNet, _) = Discovery.BundleScanner.CheckSlowDrive(options.InputPath);
+
+            if (isZip)
+            {
+                stagingDir = Path.Combine(Path.GetTempPath(), $"ubu_stage_{Guid.NewGuid():N}");
+                Directory.CreateDirectory(stagingDir);
+                await ExtractZipLocallyAsync(options.InputPath, stagingDir, isNet, onProgress, sw, ct).ConfigureAwait(false);
+                effectiveInput = stagingDir;
+                scan = _indexer.ScanAndIndex(effectiveInput, onProgress, ct);
+            }
+            else if (isNet && options.StageLocallyIfNetworkDrive)
+            {
+                stagingDir = Path.Combine(Path.GetTempPath(), $"ubu_stage_{Guid.NewGuid():N}");
+                Directory.CreateDirectory(stagingDir);
+                if (File.Exists(options.InputPath))
+                {
+                    effectiveInput = await CopySingleFileLocallyAsync(options.InputPath, stagingDir, onProgress, sw, ct).ConfigureAwait(false);
+                }
+                else
+                {
+                    await CopyDirectoryLocallyAsync(options.InputPath, stagingDir, onProgress, sw, ct).ConfigureAwait(false);
+                    effectiveInput = stagingDir;
+                }
+                scan = _indexer.ScanAndIndex(effectiveInput, onProgress, ct);
+            }
+            else
+            {
+                scan = precomputedScan is not null && precomputedScan.InputPath.Equals(Path.GetFullPath(options.InputPath), StringComparison.OrdinalIgnoreCase) && !precomputedScan.IsZipInput
+                    ? precomputedScan
+                    : _indexer.ScanAndIndex(effectiveInput, onProgress, ct);
+            }
+            _logger.LogInformation("Indexed {Count} bundles ({Chained} chained) from {Input}", scan.TotalBundles, scan.ChainedBundleCount, options.InputPath);
+
+            // Copy discovered catalog files into output for reference
+            foreach (string catPath in scan.CatalogPaths)
+            {
+                if (File.Exists(catPath))
+                {
+                    string dst = Path.Combine(options.OutputDir, Path.GetFileName(catPath));
+                    if (!File.Exists(dst)) File.Copy(catPath, dst, overwrite: false);
+                }
+            }
+
+            var bundleById = scan.Bundles.ToDictionary(b => b.Id, b => b, StringComparer.Ordinal);
+            IEnumerable<BundleFileEntry> targetBundles = scan.Bundles;
+            if (options.OnlyBundleIds is { Count: > 0 })
+            {
+                var filterSet = new HashSet<string>(options.OnlyBundleIds, StringComparer.Ordinal);
+                targetBundles = targetBundles.Where(b => filterSet.Contains(b.Id));
+            }
+
+            // Schedule largest bundles first, clustering bundles that share heavy chained dependencies
+            var orderedBundles = targetBundles
+                .OrderByDescending(b => b.TransitiveDependencyIds.Count > 0 ? 1 : 0)
+                .ThenBy(b => b.TransitiveDependencyIds.Count > 0 ? string.Join(",", b.TransitiveDependencyIds) : "")
+                .ThenByDescending(b => b.FileSize)
+                .ToList();
+
+            var jobs = new List<WorkerJobRequest>(orderedBundles.Count);
+            int chainedResolved = 0;
+            for (int i = 0; i < orderedBundles.Count; i++)
+            {
+                var b = orderedBundles[i];
+                var depSpecs = new List<WorkerDepSpec>();
+                foreach (string depId in b.TransitiveDependencyIds)
+                {
+                    if (bundleById.TryGetValue(depId, out var depBundle))
+                    {
+                        depSpecs.Add(new WorkerDepSpec(depBundle.SourcePath, depBundle.HeaderOffset));
+                    }
+                }
+                if (depSpecs.Count > 0) chainedResolved++;
+
+                jobs.Add(new WorkerJobRequest(
+                    Type: "unpack",
+                    JobId: i + 1,
+                    BundlePath: b.SourcePath,
+                    BundleName: b.FileName,
+                    RelativePath: b.RelativePath,
+                    HeaderOffset: b.HeaderOffset,
+                    Deps: depSpecs,
+                    CatalogEntries: b.CatalogEntries,
+                    OutRoot: options.OutputDir,
+                    ExportTypes: options.ExportTypes,
+                    PngCompress: options.PngCompressionLevel,
+                    KeepStrippedBundles: options.KeepStrippedBundles,
+                    DecryptPlugin: options.DecryptPluginPath
+                ));
+            }
+
+            // Write decoded catalog_index.json
+            var catalogIndex = scan.Bundles
+                .Where(b => b.CatalogEntries.Count > 0)
+                .ToDictionary(b => b.RelativePath, b => b.CatalogEntries);
+            if (catalogIndex.Count > 0)
+            {
+                await File.WriteAllTextAsync(
+                    Path.Combine(options.OutputDir, "catalog_index.json"),
+                    JsonSerializer.Serialize(catalogIndex, new JsonSerializerOptions { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase }),
+                    Encoding.UTF8,
+                    ct).ConfigureAwait(false);
+            }
+
+            // Run persistent Python UnityPy worker pool
+            int completedBundles = 0;
+            int runningExported = 0;
+            int runningErrors = 0;
+            var allExported = new Dictionary<string, int>(StringComparer.Ordinal);
+            var allSkipped = new Dictionary<string, int>(StringComparer.Ordinal);
+            var allObjectTypes = new Dictionary<string, int>(StringComparer.Ordinal);
+            var extractedBanks = new List<string>();
+            var allErrors = new List<UnpackError>();
+            int failedBundles = 0;
+
+            onProgress?.Invoke(new UnpackProgressEvent("unpack", 0, jobs.Count, 0, 0, sw.Elapsed.TotalSeconds, null, $"正在启动 {Math.Min(options.MaxWorkers, Math.Max(1, jobs.Count))} 个 Python Worker..."));
+
+            await using var pool = new PythonWorkerPool(env.ActivePythonPath, env.WorkerScriptPath, options.MaxWorkers);
+            var workerResults = await pool.RunAllAsync(
+                jobs,
+                res =>
+                {
+                    int done = Interlocked.Increment(ref completedBundles);
+                    int exp = res.Exported.Values.Sum();
+                    int errs = res.Errors.Count;
+                    int totExp = Interlocked.Add(ref runningExported, exp);
+                    int totErr = Interlocked.Add(ref runningErrors, errs);
+                    onProgress?.Invoke(new UnpackProgressEvent("unpack", done, jobs.Count, totExp, totErr, sw.Elapsed.TotalSeconds, res.Bundle, $"正在解包 Bundle ({done}/{jobs.Count})"));
+                },
+                ct).ConfigureAwait(false);
+
+            foreach (var r in workerResults)
+            {
+                foreach (var (k, v) in r.Exported) allExported[k] = allExported.GetValueOrDefault(k) + v;
+                foreach (var (k, v) in r.Skipped) allSkipped[k] = allSkipped.GetValueOrDefault(k) + v;
+                foreach (var (k, v) in r.ObjectTypes) allObjectTypes[k] = allObjectTypes.GetValueOrDefault(k) + v;
+                extractedBanks.AddRange(r.ExtractedBanks);
+                if (r.Errors.Count > 0)
+                {
+                    if (r.WorkerCrashed) failedBundles++;
+                    foreach (var e in r.Errors)
+                    {
+                        allErrors.Add(new UnpackError("unpack", r.Bundle, e.AssetType, e.PathId, e.Message));
+                    }
+                }
+            }
+
+            // Decode Wwise (.bnk / .pck / .wem) audio via C# HIRC + vgmstream-cli
+            var audioTracks = new List<AudioTrackManifestEntry>();
+            bool wantAudio = options.DecodeWwiseAudio && options.ExportTypes.Contains("Audio", StringComparer.OrdinalIgnoreCase);
+            var looseAudio = options.IncludeLooseAudio ? scan.LooseAudioFiles : [];
+
+            if (wantAudio && (extractedBanks.Count > 0 || looseAudio.Count > 0))
+            {
+                if (env.VgmstreamPath is not null)
+                {
+                    onProgress?.Invoke(new UnpackProgressEvent("audio", 0, extractedBanks.Count + looseAudio.Count, runningExported, runningErrors, sw.Elapsed.TotalSeconds, null, "正在解析 Wwise SoundBank 并解码音频..."));
+                    audioTracks = await _audioService.DecodeAllAsync(
+                        extractedBanks,
+                        looseAudio,
+                        options.OutputDir,
+                        env.VgmstreamPath,
+                        options.IgnoreAudioLoops,
+                        Math.Min(options.MaxWorkers, 8),
+                        onProgress,
+                        ct).ConfigureAwait(false);
+
+                    int decodedOk = audioTracks.Count(t => t.Success);
+                    if (decodedOk > 0)
+                        allExported["WwiseDecoded(.wav)"] = decodedOk;
+                    foreach (var failedTrack in audioTracks.Where(t => !t.Success))
+                    {
+                        allErrors.Add(new UnpackError("audio", failedTrack.SourceBankOrFile, "WwiseWEM", failedTrack.WemId?.ToString(), failedTrack.Error ?? "vgmstream decode failed"));
+                    }
+                }
+                else
+                {
+                    allErrors.Add(new UnpackError("audio", "vgmstream", "ToolMissing", null, "未找到 vgmstream-cli.exe，已跳过 Wwise .bnk/.wem 解码。"));
+                }
+            }
+
+            sw.Stop();
+            var summary = new UnpackSummary(
+                InputPath: options.InputPath,
+                OutputDir: options.OutputDir,
+                Cancelled: false,
+                ElapsedSeconds: Math.Round(sw.Elapsed.TotalSeconds, 2),
+                BundlesTotal: jobs.Count,
+                BundlesProcessed: workerResults.Count,
+                BundlesFailed: failedBundles,
+                ChainedBundlesResolved: chainedResolved,
+                AudioTracksDecoded: audioTracks.Count(t => t.Success),
+                AudioTracksFailed: audioTracks.Count(t => !t.Success),
+                ExportedCounts: allExported.OrderByDescending(kv => kv.Value).ToDictionary(kv => kv.Key, kv => kv.Value),
+                SkippedCounts: allSkipped.OrderByDescending(kv => kv.Value).ToDictionary(kv => kv.Key, kv => kv.Value),
+                AllUnityObjectTypes: allObjectTypes.OrderByDescending(kv => kv.Value).ToDictionary(kv => kv.Key, kv => kv.Value),
+                ErrorCount: allErrors.Count,
+                Errors: allErrors,
+                AudioTracks: audioTracks
+            );
+
+            await File.WriteAllTextAsync(
+                Path.Combine(options.OutputDir, "unpack_manifest.json"),
+                JsonSerializer.Serialize(summary, new JsonSerializerOptions { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase }),
+                Encoding.UTF8,
+                ct).ConfigureAwait(false);
+
+            onProgress?.Invoke(new UnpackProgressEvent("done", jobs.Count, jobs.Count, allExported.Values.Sum(), allErrors.Count, sw.Elapsed.TotalSeconds, null, "全部解包完成"));
+            return summary;
+        }
+        finally
+        {
+            if (stagingDir is not null && Directory.Exists(stagingDir))
+            {
+                try { Directory.Delete(stagingDir, recursive: true); } catch { }
+            }
+        }
+    }
+
+    private static async Task ExtractZipLocallyAsync(
+        string zipPath,
+        string stagingDir,
+        bool isNetworkDrive,
+        Action<UnpackProgressEvent>? onProgress,
+        Stopwatch sw,
+        CancellationToken ct)
+    {
+        string localZip = zipPath;
+        if (isNetworkDrive)
+        {
+            onProgress?.Invoke(new UnpackProgressEvent("stage", 0, 1, 0, 0, sw.Elapsed.TotalSeconds, Path.GetFileName(zipPath), "源压缩包在网络盘，正在顺序复制到本地临时盘..."));
+            localZip = Path.Combine(stagingDir, "_source.zip");
+            await using (var src = new FileStream(zipPath, FileMode.Open, FileAccess.Read, FileShare.Read, 1024 * 1024, useAsync: true))
+            await using (var dst = new FileStream(localZip, FileMode.Create, FileAccess.Write, FileShare.None, 1024 * 1024, useAsync: true))
+            {
+                await src.CopyToAsync(dst, 1024 * 1024, ct).ConfigureAwait(false);
+            }
+        }
+
+        string extractRoot = Path.Combine(stagingDir, "content");
+        Directory.CreateDirectory(extractRoot);
+
+        using var archive = ZipFile.OpenRead(localZip);
+        int total = archive.Entries.Count;
+        int done = 0;
+        foreach (var entry in archive.Entries)
+        {
+            ct.ThrowIfCancellationRequested();
+            done++;
+            if (entry.FullName.EndsWith('/')) continue;
+
+            string dest = Path.GetFullPath(Path.Combine(extractRoot, entry.FullName.Replace('/', Path.DirectorySeparatorChar)));
+            if (!dest.StartsWith(extractRoot, StringComparison.OrdinalIgnoreCase)) continue; // ZipSlip guard
+            Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+            entry.ExtractToFile(dest, overwrite: true);
+
+            if (done % 100 == 0 || done == total)
+                onProgress?.Invoke(new UnpackProgressEvent("stage", done, total, 0, 0, sw.Elapsed.TotalSeconds, entry.Name, $"正在解压压缩包到本地 ({done}/{total})"));
+        }
+
+        if (isNetworkDrive && File.Exists(localZip))
+        {
+            try { File.Delete(localZip); } catch { }
+        }
+    }
+
+    private static async Task<string> CopySingleFileLocallyAsync(
+        string srcFile,
+        string stagingDir,
+        Action<UnpackProgressEvent>? onProgress,
+        Stopwatch sw,
+        CancellationToken ct)
+    {
+        string name = Path.GetFileName(srcFile);
+        string dst = Path.Combine(stagingDir, name);
+        onProgress?.Invoke(new UnpackProgressEvent("stage", 0, 1, 0, 0, sw.Elapsed.TotalSeconds, name, $"正在将网络盘单文件缓存到本地: {name}"));
+        await using (var s = new FileStream(srcFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 256 * 1024, useAsync: true))
+        await using (var d = new FileStream(dst, FileMode.Create, FileAccess.Write, FileShare.None, 256 * 1024, useAsync: true))
+        {
+            await s.CopyToAsync(d, 256 * 1024, ct).ConfigureAwait(false);
+        }
+        onProgress?.Invoke(new UnpackProgressEvent("stage", 1, 1, 0, 0, sw.Elapsed.TotalSeconds, name, "单文件本地缓存完成"));
+        return dst;
+    }
+
+    private static async Task CopyDirectoryLocallyAsync(
+        string srcDir,
+        string stagingDir,
+        Action<UnpackProgressEvent>? onProgress,
+        Stopwatch sw,
+        CancellationToken ct)
+    {
+        var files = Directory.EnumerateFiles(srcDir, "*", new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true }).ToList();
+        int total = files.Count;
+        int done = 0;
+
+        foreach (string f in files)
+        {
+            ct.ThrowIfCancellationRequested();
+            string rel = Path.GetRelativePath(srcDir, f);
+            string dst = Path.Combine(stagingDir, rel);
+            Directory.CreateDirectory(Path.GetDirectoryName(dst)!);
+            await using (var s = new FileStream(f, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 256 * 1024, useAsync: true))
+            await using (var d = new FileStream(dst, FileMode.Create, FileAccess.Write, FileShare.None, 256 * 1024, useAsync: true))
+            {
+                await s.CopyToAsync(d, 256 * 1024, ct).ConfigureAwait(false);
+            }
+            done++;
+            if (done % 50 == 0 || done == total)
+                onProgress?.Invoke(new UnpackProgressEvent("stage", done, total, 0, 0, sw.Elapsed.TotalSeconds, rel, $"正在顺序缓存到本地 ({done}/{total})"));
+        }
+    }
+}

@@ -1,0 +1,29 @@
+THIRD-PARTY SOFTWARE NOTICES AND INFORMATION
+
+UnityBundleUnpacker incorporates or invokes the following third-party open-source components:
+
+1. AssetsTools.NET (MIT License)
+   https://github.com/nesrak1/AssetsTools.NET
+
+2. System.CommandLine & Microsoft.Extensions.* (MIT License)
+   https://github.com/dotnet/command-line-api
+
+3. Spectre.Console (MIT License)
+   https://spectreconsole.net/
+
+4. UnityPy (MIT License)
+   https://github.com/K0lb3/UnityPy
+
+5. Pillow (MIT-CMU License)
+   https://github.com/python-pillow/Pillow
+
+6. vgmstream (ISC / BSD / MIT Licenses — see tools/vgmstream/COPYING)
+   https://github.com/vgmstream/vgmstream
+
+7. Microsoft.Web.WebView2 SDK (Microsoft Software License Terms)
+   https://developer.microsoft.com/microsoft-edge/webview2/
+
+8. Dockview (`dockview-react` / `dockview-core`, MIT License)
+   https://dockview.dev/
+
+9. React, Tailwind CSS, Radix UI, TanStack Table & Virtual, Zustand, Sonner, lucide-react (MIT / ISC Licenses)

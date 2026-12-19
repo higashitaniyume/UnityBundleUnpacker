@@ -1,0 +1,64 @@
+using UnityBundleUnpacker.Core.Models;
+using UnityBundleUnpacker.Core.Settings;
+
+namespace UnityBundleUnpacker.Core.Abstractions;
+
+public interface IBundleIndexingService
+{
+    ScanResult ScanAndIndex(string inputPath, Action<UnpackProgressEvent>? onProgress = null, CancellationToken ct = default);
+}
+
+public interface IPythonEnvironmentService
+{
+    string AppDataRoot { get; }
+    string AppVenvPath { get; }
+    string AppVenvPythonPath { get; }
+    string UserPluginsDir { get; }
+    string? FindWorkerScriptPath();
+    string? FindRequirementsPath();
+    string? FindVgmstreamPath();
+    List<DecryptPluginInfo> ListDecryptPlugins();
+    Task<EnvStatus> InspectAsync(string? customPythonPath = null, bool useSystemDirectly = false, CancellationToken ct = default);
+    Task<(bool Success, string Log)> SetupAppVenvAsync(
+        string systemPythonPath,
+        string mirrorKeyOrUrl = "tsinghua",
+        string? offlineWheelDir = null,
+        Action<string>? onLog = null,
+        CancellationToken ct = default);
+}
+
+public interface IWwiseAudioService
+{
+    Task<List<AudioTrackManifestEntry>> DecodeAllAsync(
+        IReadOnlyList<string> bnkPaths,
+        IReadOnlyList<LooseAudioEntry> looseAudioFiles,
+        string outputRoot,
+        string vgmstreamCliPath,
+        bool ignoreLoops,
+        int maxConcurrency,
+        Action<UnpackProgressEvent>? onProgress,
+        CancellationToken ct);
+}
+
+public interface IUnpackOrchestrator
+{
+    Task<UnpackSummary> RunAsync(
+        UnpackOptions options,
+        ScanResult? precomputedScan = null,
+        Action<UnpackProgressEvent>? onProgress = null,
+        CancellationToken ct = default);
+}
+
+public interface IAssetBrowserService
+{
+    List<OutputFileItem> ListFiles(string outputDir, string? category = null, string? query = null, int limit = 5000);
+    Dictionary<string, int> GetCategoryCounts(string outputDir);
+    (string Text, bool Truncated, long TotalBytes) ReadTextPreview(string outputDir, string relativePath, int maxBytes = 65536);
+    OutputFileItem RenameFile(string outputDir, string relativePath, string newFileName);
+}
+
+public interface ISettingsStore
+{
+    AppSettings Load();
+    void Save(AppSettings settings);
+}

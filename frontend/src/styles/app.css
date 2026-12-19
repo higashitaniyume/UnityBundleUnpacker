@@ -1,0 +1,410 @@
+@import "tailwindcss";
+@import "dockview-react/dist/styles/dockview.css";
+
+@theme inline {
+  --color-background: var(--ide-bg);
+  --color-foreground: var(--ide-fg);
+  --color-card: var(--ide-panel);
+  --color-card-foreground: var(--ide-fg);
+  --color-popover: var(--ide-popover);
+  --color-popover-foreground: var(--ide-fg);
+  --color-primary: var(--ide-accent);
+  --color-primary-foreground: #ffffff;
+  --color-secondary: var(--ide-header);
+  --color-secondary-foreground: var(--ide-fg);
+  --color-muted: var(--ide-input);
+  --color-muted-foreground: var(--ide-fg-muted);
+  --color-accent: var(--ide-hover);
+  --color-accent-foreground: var(--ide-fg);
+  --color-destructive: var(--ide-err);
+  --color-destructive-foreground: #ffffff;
+  --color-border: var(--ide-border);
+  --color-input: var(--ide-border);
+  --color-ring: var(--ide-accent);
+}
+
+:root {
+  /* Light palette */
+  --ide-bg-light: #f3f3f3;
+  --ide-panel-light: #ffffff;
+  --ide-header-light: #ececec;
+  --ide-input-light: #ffffff;
+  --ide-hover-light: #e4e6f1;
+  --ide-popover-light: #ffffff;
+  --ide-border-light: #d4d4d4;
+  --ide-fg-light: #1e1e1e;
+  --ide-fg-muted-light: #5c5c5c;
+  --ide-accent-light: #0066b8;
+  --ide-focus-light: #0066b8;
+  --ide-status-bg-light: #007acc;
+  --ide-status-fg-light: #ffffff;
+  --ide-ok-light: #16825d;
+  --ide-warn-light: #b86c00;
+  --ide-err-light: #c72e2e;
+  --scrollbar-thumb-light: #b8b8b8;
+  --scrollbar-track-light: #f0f0f0;
+
+  /* Dark palette */
+  --ide-bg-dark: #181818;
+  --ide-panel-dark: #1e1e1e;
+  --ide-header-dark: #252526;
+  --ide-input-dark: #2a2a2c;
+  --ide-hover-dark: #2a2d2e;
+  --ide-popover-dark: #252526;
+  --ide-border-dark: #333336;
+  --ide-fg-dark: #cccccc;
+  --ide-fg-muted-dark: #8c8c8c;
+  --ide-accent-dark: #0e70c0;
+  --ide-focus-dark: #3794ff;
+  --ide-status-bg-dark: #007acc;
+  --ide-status-fg-dark: #ffffff;
+  --ide-ok-dark: #4ec9b0;
+  --ide-warn-dark: #cca700;
+  --ide-err-dark: #f14c4c;
+  --scrollbar-thumb-dark: #4a4a4e;
+  --scrollbar-track-dark: #1e1e1e;
+
+  --ide-bg: var(--ide-bg-light);
+  --ide-panel: var(--ide-panel-light);
+  --ide-header: var(--ide-header-light);
+  --ide-input: var(--ide-input-light);
+  --ide-hover: var(--ide-hover-light);
+  --ide-popover: var(--ide-popover-light);
+  --ide-border: var(--ide-border-light);
+  --ide-fg: var(--ide-fg-light);
+  --ide-fg-muted: var(--ide-fg-muted-light);
+  --ide-accent: var(--ide-accent-light);
+  --ide-focus: var(--ide-focus-light);
+  --ide-status-bg: var(--ide-status-bg-light);
+  --ide-status-fg: var(--ide-status-fg-light);
+  --ide-ok: var(--ide-ok-light);
+  --ide-warn: var(--ide-warn-light);
+  --ide-err: var(--ide-err-light);
+  --scrollbar-thumb: var(--scrollbar-thumb-light);
+  --scrollbar-track: var(--scrollbar-track-light);
+
+  @media (prefers-color-scheme: dark) {
+    --ide-bg: var(--ide-bg-dark);
+    --ide-panel: var(--ide-panel-dark);
+    --ide-header: var(--ide-header-dark);
+    --ide-input: var(--ide-input-dark);
+    --ide-hover: var(--ide-hover-dark);
+    --ide-popover: var(--ide-popover-dark);
+    --ide-border: var(--ide-border-dark);
+    --ide-fg: var(--ide-fg-dark);
+    --ide-fg-muted: var(--ide-fg-muted-dark);
+    --ide-accent: var(--ide-accent-dark);
+    --ide-focus: var(--ide-focus-dark);
+    --ide-status-bg: var(--ide-status-bg-dark);
+    --ide-status-fg: var(--ide-status-fg-dark);
+    --ide-ok: var(--ide-ok-dark);
+    --ide-warn: var(--ide-warn-dark);
+    --ide-err: var(--ide-err-dark);
+    --scrollbar-thumb: var(--scrollbar-thumb-dark);
+    --scrollbar-track: var(--scrollbar-track-dark);
+  }
+
+  @supports (color: light-dark(white, black)) {
+    --ide-bg: light-dark(var(--ide-bg-light), var(--ide-bg-dark));
+    --ide-panel: light-dark(var(--ide-panel-light), var(--ide-panel-dark));
+    --ide-header: light-dark(var(--ide-header-light), var(--ide-header-dark));
+    --ide-input: light-dark(var(--ide-input-light), var(--ide-input-dark));
+    --ide-hover: light-dark(var(--ide-hover-light), var(--ide-hover-dark));
+    --ide-popover: light-dark(var(--ide-popover-light), var(--ide-popover-dark));
+    --ide-border: light-dark(var(--ide-border-light), var(--ide-border-dark));
+    --ide-fg: light-dark(var(--ide-fg-light), var(--ide-fg-dark));
+    --ide-fg-muted: light-dark(var(--ide-fg-muted-light), var(--ide-fg-muted-dark));
+    --ide-accent: light-dark(var(--ide-accent-light), var(--ide-accent-dark));
+    --ide-focus: light-dark(var(--ide-focus-light), var(--ide-focus-dark));
+    --ide-status-bg: light-dark(var(--ide-status-bg-light), var(--ide-status-bg-dark));
+    --ide-status-fg: light-dark(var(--ide-status-fg-light), var(--ide-status-fg-dark));
+    --ide-ok: light-dark(var(--ide-ok-light), var(--ide-ok-dark));
+    --ide-warn: light-dark(var(--ide-warn-light), var(--ide-warn-dark));
+    --ide-err: light-dark(var(--ide-err-light), var(--ide-err-dark));
+    --scrollbar-thumb: light-dark(var(--scrollbar-thumb-light), var(--scrollbar-thumb-dark));
+    --scrollbar-track: light-dark(var(--scrollbar-track-light), var(--scrollbar-track-dark));
+  }
+
+  color-scheme: light dark;
+  accent-color: var(--ide-accent);
+  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  accent-color: var(--ide-accent);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  accent-color: var(--ide-accent);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background-color: var(--ide-bg);
+  color: var(--ide-fg);
+  user-select: none;
+}
+
+/* Refine dockview tabs & splitters for compact IDE density */
+.dockview-theme-vs,
+.dockview-theme-light {
+  --dv-tabs-and-actions-container-height: 28px;
+  --dv-tabs-and-actions-container-font-size: 12px;
+  --dv-tab-margin: 0;
+  --dv-separator-border: var(--ide-border);
+  --dv-paneview-header-border-color: var(--ide-border);
+  --dv-group-view-background-color: var(--ide-panel);
+  --dv-tabs-and-actions-container-background-color: var(--ide-header);
+  --dv-activegroup-visiblepanel-tab-background-color: var(--ide-panel);
+  --dv-activegroup-hiddenpanel-tab-background-color: var(--ide-header);
+  --dv-inactivegroup-visiblepanel-tab-background-color: var(--ide-panel);
+  --dv-inactivegroup-hiddenpanel-tab-background-color: var(--ide-header);
+  --dv-activegroup-visiblepanel-tab-color: var(--ide-fg);
+  --dv-activegroup-hiddenpanel-tab-color: var(--ide-fg-muted);
+  --dv-inactivegroup-visiblepanel-tab-color: var(--ide-fg-muted);
+  --dv-inactivegroup-hiddenpanel-tab-color: var(--ide-fg-muted);
+  --dv-tab-divider-color: var(--ide-border);
+  --dv-icon-hover-background-color: var(--ide-hover);
+  --dv-drag-over-background-color: color-mix(in srgb, var(--ide-accent) 22%, transparent);
+  --dv-drag-over-border-color: var(--ide-accent);
+}
+
+.dv-active-tab {
+  box-shadow: inset 0 2px 0 0 var(--ide-accent);
+}
+
+/* Crisp IDE floating panel styling */
+.dockview-theme-vs,
+.dockview-theme-light {
+  --dv-floating-border: 1px solid var(--ide-focus);
+  --dv-floating-box-shadow: 0 10px 28px rgb(0 0 0 / 0.45);
+  --dv-floating-titlebar-height: 18px;
+  --dv-floating-titlebar-background-color: var(--ide-header);
+  --dv-floating-titlebar-border-bottom: 1px solid var(--ide-border);
+}
+
+/* Header action icon buttons inside every Dockview group tab strip */
+.dv-ide-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 2px;
+  border: 0;
+  background: transparent;
+  color: var(--ide-fg-muted);
+  cursor: pointer;
+}
+
+.dv-ide-action-btn:hover {
+  background-color: var(--ide-hover);
+  color: var(--ide-fg);
+}
+
+.dv-ide-action-btn.is-active {
+  color: var(--ide-focus);
+}
+
+/* Vertical rotated text for Left & Right Auto-Hide strips */
+.ide-rail-vertical {
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+}
+
+/* Standard scrollbars (never transition scrollbar-color) */
+.scroller {
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+@supports not (scrollbar-color: auto) {
+  .scroller {
+    scrollbar-width: auto;
+  }
+  .scroller::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  .scroller::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+  }
+  .scroller::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+}
+
+/* Native semantic <progress> bar per modern-web-guidance/progress */
+progress.ide-progress {
+  appearance: none;
+  border: 0 solid;
+  overflow: clip;
+  width: 140px;
+  height: 6px;
+  border-radius: 2px;
+  background: rgb(255 255 255 / 0.25);
+  container-type: inline-size;
+  --progress-bar-radius: 2px;
+  --progress-bar-fill: #ffffff;
+  --progress-bar-indeterminate-size: 32%;
+  --progress-bar-indeterminate-animation-duration: 1.4s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  progress.ide-progress {
+    --progress-bar-indeterminate-animation-duration: 10s;
+  }
+}
+
+progress.ide-progress:indeterminate {
+  --progress-bar-animation: ide-progress-indeterminate var(--progress-bar-indeterminate-animation-duration) infinite linear;
+}
+
+progress.ide-progress::-webkit-progress-bar {
+  background: transparent;
+}
+
+progress.ide-progress::-webkit-progress-value {
+  background: var(--progress-bar-fill);
+  border-radius: var(--progress-bar-radius);
+  transition: inline-size 0.2s;
+  animation: var(--progress-bar-animation, revert-rule);
+}
+
+progress.ide-progress::-moz-progress-bar {
+  background: var(--progress-bar-fill);
+  border-radius: var(--progress-bar-radius);
+  transition: inline-size 0.2s;
+  animation: var(--progress-bar-animation, revert-rule);
+}
+
+@keyframes ide-progress-indeterminate {
+  from, to {
+    inline-size: var(--progress-bar-indeterminate-size);
+    margin-right: auto;
+  }
+  from { translate: -100%; }
+  to { translate: 100cqi; }
+}
+
+/* Single-line overflow preserving filename extension */
+.filename {
+  display: flex;
+  white-space: nowrap;
+  min-inline-size: 0;
+}
+
+.filename > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ide-mono {
+  font-family: "Cascadia Code", "Consolas", ui-monospace, monospace;
+  font-size: 11.5px;
+}
+
+/* Accessible focus outlines (3:1+ contrast in Light+, Dark+, and Forced Colors) */
+:where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--ide-focus);
+  outline-offset: 2px;
+}
+
+/* Tactile button press feedback respecting reduced motion */
+@media (prefers-reduced-motion: no-preference) {
+  .ide-action-btn {
+    transition: background-color 120ms ease-out, border-color 120ms ease-out, scale 120ms ease-out;
+  }
+  .ide-action-btn:active:not(:disabled) {
+    scale: 0.98;
+  }
+}
+
+/* Reveal row actions on both hover and keyboard focus-within, and on touch devices */
+.ide-row-actions {
+  opacity: 0;
+  transition: opacity 120ms ease-out;
+}
+.ide-row:hover .ide-row-actions,
+.ide-row:focus-within .ide-row-actions {
+  opacity: 1;
+}
+@media (hover: none) {
+  .ide-row-actions {
+    opacity: 1;
+  }
+}
+
+.ide-kbd {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 4px;
+  min-height: 16px;
+  border: 1px solid var(--ide-border);
+  border-radius: 2px;
+  background: var(--ide-bg);
+  font-family: "Cascadia Code", "Consolas", ui-monospace, monospace;
+  font-size: 10px;
+  line-height: 1.2;
+  color: var(--ide-fg-muted);
+}
+
+/* Official WebView2 NonClientRegion drag / no-drag classes for custom WPF WindowChrome title bar */
+.titlebar-drag {
+  app-region: drag;
+  -webkit-app-region: drag;
+}
+
+.titlebar-no-drag {
+  app-region: no-drag;
+  -webkit-app-region: no-drag;
+}
+
+.win-caption-btn {
+  app-region: no-drag;
+  -webkit-app-region: no-drag;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 46px;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--ide-fg);
+  cursor: pointer;
+  transition: background-color 90ms ease-out, color 90ms ease-out;
+}
+
+.win-caption-btn:hover {
+  background-color: var(--ide-hover);
+}
+
+.win-caption-btn.win-caption-close:hover {
+  background-color: #e81123;
+  color: #ffffff;
+}
+
+.win-caption-btn.win-caption-close:active {
+  background-color: #c50f1f;
+  color: #ffffff;
+}
+
+.checkerboard {
+  background-color: #1a1a1a;
+  background-image:
+    linear-gradient(45deg, #262626 25%, transparent 25%),
+    linear-gradient(-45deg, #262626 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #262626 75%),
+    linear-gradient(-45deg, transparent 75%, #262626 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}

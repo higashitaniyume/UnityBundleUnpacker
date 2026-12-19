@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Unpacker.Core/Unpacker.Core.csproj" />
+    <Project Path="src/Unpacker.Cli/Unpacker.Cli.csproj" />
+    <Project Path="src/Unpacker.App/Unpacker.App.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Unpacker.Core.Tests/Unpacker.Core.Tests.csproj" />
+  </Folder>
+</Solution>

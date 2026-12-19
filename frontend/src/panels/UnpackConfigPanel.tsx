@@ -1,0 +1,160 @@
+import { useState } from 'react';
+import { ChevronDown, ChevronRight } from 'lucide-react';
+import { Checkbox } from '@/components/ui/checkbox';
+import { ALL_EXPORT_TYPES, useUnpackerStore } from '@/store/useUnpackerStore';
+
+export function UnpackConfigPanel() {
+  const {
+    settings,
+    plugins,
+    decryptPluginPath,
+    scanning,
+    unpacking,
+    patchSettings,
+    toggleExportType,
+    setDecryptPluginPath,
+  } = useUnpackerStore();
+
+  const disabled = scanning || unpacking;
+
+  return (
+    <div className="h-full scroller bg-card text-foreground divide-y divide-border text-[12px]">
+      <PropSection title="导出资产类型 (Exporters)">
+        <div className="grid grid-cols-1 gap-y-1.5 px-2.5 py-2">
+          {ALL_EXPORT_TYPES.map((t) => {
+            const checked = settings.exportTypes.includes(t.key);
+            return (
+              <label key={t.key} className="flex items-center gap-2 cursor-pointer select-none">
+                <Checkbox checked={checked} onCheckedChange={() => toggleExportType(t.key)} disabled={disabled} />
+                <span className="truncate">{t.label}</span>
+                <span className="ml-auto ide-mono text-[10.5px] text-muted-foreground">{t.ext}</span>
+              </label>
+            );
+          })}
+        </div>
+      </PropSection>
+
+      <PropSection title="Wwise 音频管线">
+        <PropRow label="自动解码 Wwise (.bnk/.pck/.wem → .wav)">
+          <input
+            type="checkbox"
+            checked={settings.decodeWwiseAudio}
+            onChange={(e) => patchSettings({ decodeWwiseAudio: e.target.checked })}
+            disabled={disabled}
+          />
+        </PropRow>
+        <PropRow label="单遍输出不循环 (vgmstream -i)">
+          <input
+            type="checkbox"
+            checked={settings.ignoreAudioLoops}
+            onChange={(e) => patchSettings({ ignoreAudioLoops: e.target.checked })}
+            disabled={disabled || !settings.decodeWwiseAudio}
+          />
+        </PropRow>
+        <PropRow label="同时解码源目录中的独立音频文件">
+          <input
+            type="checkbox"
+            checked={settings.includeLooseAudio}
+            onChange={(e) => patchSettings({ includeLooseAudio: e.target.checked })}
+            disabled={disabled}
+          />
+        </PropRow>
+      </PropSection>
+
+      <PropSection title="并发与输出策略">
+        <PropRow label="Python 并发 Worker">
+          <div className="flex items-center gap-1.5">
+            <input
+              type="range"
+              min={1}
+              max={16}
+              value={settings.maxWorkers}
+              onChange={(e) => patchSettings({ maxWorkers: Number(e.target.value) })}
+              disabled={disabled}
+              className="w-24"
+            />
+            <span className="ide-mono w-5 text-right">{settings.maxWorkers}</span>
+          </div>
+        </PropRow>
+        <PropRow label="PNG 压缩等级 (1 快 · 6 小)">
+          <div className="flex items-center gap-1.5">
+            <input
+              type="range"
+              min={1}
+              max={6}
+              value={settings.pngCompressionLevel}
+              onChange={(e) => patchSettings({ pngCompressionLevel: Number(e.target.value) })}
+              disabled={disabled}
+              className="w-24"
+            />
+            <span className="ide-mono w-5 text-right">{settings.pngCompressionLevel}</span>
+          </div>
+        </PropRow>
+        <PropRow label="保留去头后的标准 Bundle">
+          <input
+            type="checkbox"
+            checked={settings.keepStrippedBundles}
+            onChange={(e) => patchSettings({ keepStrippedBundles: e.target.checked })}
+            disabled={disabled}
+          />
+        </PropRow>
+        <PropRow label="网络盘自动缓存到本地 SSD 再解包">
+          <input
+            type="checkbox"
+            checked={settings.stageLocallyIfNetworkDrive}
+            onChange={(e) => patchSettings({ stageLocallyIfNetworkDrive: e.target.checked })}
+            disabled={disabled}
+          />
+        </PropRow>
+      </PropSection>
+
+      <PropSection title="去混淆与自定义解密插件">
+        <div className="space-y-1.5 px-2.5 py-2">
+          <label htmlFor="cfg-decrypt-plugin" className="block text-[11px] text-muted-foreground">
+            Python 解密插件 (python/plugins/*.py)
+          </label>
+          <select
+            id="cfg-decrypt-plugin"
+            className="h-6.5 w-full rounded-xs border border-border bg-muted px-1.5 text-[11.5px] text-foreground"
+            value={decryptPluginPath}
+            onChange={(e) => setDecryptPluginPath(e.target.value)}
+            disabled={disabled}
+          >
+            <option value="">自动检测并剥离 UnityFS / UnityWeb 混淆头</option>
+            {plugins.map((p) => (
+              <option key={p.fullPath} value={p.fullPath}>
+                {p.displayName} ({p.fileName})
+              </option>
+            ))}
+          </select>
+        </div>
+      </PropSection>
+    </div>
+  );
+}
+
+function PropSection({ title, children }: { title: string; children: React.ReactNode }) {
+  const [open, setOpen] = useState(true);
+  return (
+    <div>
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        className="flex w-full items-center gap-1 bg-secondary px-2 py-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground hover:text-foreground cursor-pointer"
+      >
+        {open ? <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" /> : <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />}
+        <span>{title}</span>
+      </button>
+      {open && <div>{children}</div>}
+    </div>
+  );
+}
+
+function PropRow({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="flex items-center justify-between gap-2 border-t border-border/50 px-2.5 py-1.5 hover:bg-accent/50">
+      <span className="text-[11.5px] text-foreground/90 leading-snug">{label}</span>
+      <div className="shrink-0">{children}</div>
+    </div>
+  );
+}

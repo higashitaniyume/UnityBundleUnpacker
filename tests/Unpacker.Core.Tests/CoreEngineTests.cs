@@ -1,0 +1,257 @@
+using System.Buffers.Binary;
+using System.Text;
+using Microsoft.Extensions.DependencyInjection;
+using UnityBundleUnpacker.Core;
+using UnityBundleUnpacker.Core.Abstractions;
+using UnityBundleUnpacker.Core.Audio;
+using UnityBundleUnpacker.Core.Browsing;
+using UnityBundleUnpacker.Core.Discovery;
+using UnityBundleUnpacker.Core.Indexing;
+using UnityBundleUnpacker.Core.Settings;
+using Xunit;
+
+namespace UnityBundleUnpacker.Core.Tests;
+
+public class CoreEngineTests
+{
+    [Fact]
+    public void ServiceCollectionExtensions_RegistersAllCoreServices()
+    {
+        var services = new ServiceCollection();
+        services.AddUnpackerCore();
+        using var sp = services.BuildServiceProvider();
+
+        Assert.NotNull(sp.GetRequiredService<ISettingsStore>());
+        Assert.NotNull(sp.GetRequiredService<IBundleIndexingService>());
+        Assert.NotNull(sp.GetRequiredService<IPythonEnvironmentService>());
+        Assert.NotNull(sp.GetRequiredService<IWwiseAudioService>());
+        Assert.NotNull(sp.GetRequiredService<IAssetBrowserService>());
+        Assert.NotNull(sp.GetRequiredService<IUnpackOrchestrator>());
+    }
+
+    [Fact]
+    public void JsonSettingsStore_RoundTripsAtomically()
+    {
+        string tmpFile = Path.Combine(Path.GetTempPath(), $"ubu_settings_{Guid.NewGuid():N}.json");
+        try
+        {
+            var store = new JsonSettingsStore(tmpFile);
+            var original = new AppSettings
+            {
+                Theme = "dark",
+                MaxWorkers = 6,
+                PipMirror = "aliyun",
+                KeepStrippedBundles = true,
+                LastInputPath = @"D:\Bundles",
+                ExportTypes = ["Texture2D", "Audio"]
+            };
+            store.Save(original);
+
+            var loaded = store.Load();
+            Assert.Equal("dark", loaded.Theme);
+            Assert.Equal(6, loaded.MaxWorkers);
+            Assert.Equal("aliyun", loaded.PipMirror);
+            Assert.True(loaded.KeepStrippedBundles);
+            Assert.Equal(@"D:\Bundles", loaded.LastInputPath);
+            Assert.Equal(["Texture2D", "Audio"], loaded.ExportTypes);
+        }
+        finally
+        {
+            if (File.Exists(tmpFile)) File.Delete(tmpFile);
+        }
+    }
+
+    [Fact]
+    public void FindUnityBundleMagic_DetectsObfuscatedPrefixOffset()
+    {
+        byte[] sample = Encoding.ASCII.GetBytes("KMZdF2oQabDvjehtruUnityFS\0\0\0\0\x08");
+        var match = BundleScanner.FindUnityBundleMagic(sample);
+
+        Assert.NotNull(match);
+        Assert.Equal(18, match.Value.Offset);
+        Assert.Equal("UnityFS", match.Value.Magic);
+    }
+
+    [Fact]
+    public void FindUnityBundleMagic_DetectsZeroOffsetStandardBundle()
+    {
+        byte[] sample = Encoding.ASCII.GetBytes("UnityFS\0\0\0\0\x085.x.x\0");
+        var match = BundleScanner.FindUnityBundleMagic(sample);
+
+        Assert.NotNull(match);
+        Assert.Equal(0, match.Value.Offset);
+        Assert.Equal("UnityFS", match.Value.Magic);
+    }
+
+    [Fact]
+    public void OffsetSubStream_SlicesAndSeeksAccurately()
+    {
+        byte[] raw = Encoding.ASCII.GetBytes("0123456789ABCDEF");
+        using var ms = new MemoryStream(raw);
+        using var sub = new OffsetSubStream(ms, baseOffset: 6, leaveOpen: true);
+
+        Assert.Equal(10, sub.Length);
+        byte[] buf = new byte[4];
+        int read = sub.Read(buf, 0, 4);
+        Assert.Equal(4, read);
+        Assert.Equal("6789", Encoding.ASCII.GetString(buf));
+
+        sub.Seek(-2, SeekOrigin.End);
+        read = sub.Read(buf, 0, 4);
+        Assert.Equal(2, read);
+        Assert.Equal("EF", Encoding.ASCII.GetString(buf, 0, 2));
+    }
+
+    [Fact]
+    public void WwiseAudioDecoder_Fnv1AndBnkParseAndHircResolve()
+    {
+        Assert.Equal(WwiseAudioDecoder.Fnv1Hash32("BGM_Login"), WwiseAudioDecoder.Fnv1Hash32("bgm_login"));
+
+        uint wemId = 123456u;
+        uint soundId = 1001u;
+        uint actionId = 2001u;
+        uint eventId = WwiseAudioDecoder.Fnv1Hash32("Play_Test_Sound");
+
+        byte[] fakeWem = Encoding.ASCII.GetBytes("RIFF\x10\0\0\0WAVEdata\0\0\0\0");
+
+        using var ms = new MemoryStream();
+        using var bw = new BinaryWriter(ms, Encoding.ASCII, leaveOpen: true);
+
+        bw.Write("BKHD"u8);
+        bw.Write(8);
+        bw.Write(145u);
+        bw.Write(1u);
+
+        bw.Write("DIDX"u8);
+        bw.Write(12);
+        bw.Write(wemId);
+        bw.Write(0);
+        bw.Write(fakeWem.Length);
+
+        bw.Write("DATA"u8);
+        bw.Write(fakeWem.Length);
+        bw.Write(fakeWem);
+
+        byte[] soundPayload = new byte[9];
+        BinaryPrimitives.WriteUInt32LittleEndian(soundPayload.AsSpan(5, 4), wemId);
+
+        byte[] actionPayload = new byte[6];
+        BinaryPrimitives.WriteUInt32LittleEndian(actionPayload.AsSpan(2, 4), soundId);
+
+        byte[] eventPayload = new byte[5];
+        eventPayload[0] = 1;
+        BinaryPrimitives.WriteUInt32LittleEndian(eventPayload.AsSpan(1, 4), actionId);
+
+        int hircSize = 4 + (5 + 4 + soundPayload.Length) + (5 + 4 + actionPayload.Length) + (5 + 4 + eventPayload.Length);
+        bw.Write("HIRC"u8);
+        bw.Write(hircSize);
+        bw.Write(3u);
+
+        void WriteHircObj(byte type, uint id, byte[] payload)
+        {
+            bw.Write(type);
+            bw.Write(4 + payload.Length);
+            bw.Write(id);
+            bw.Write(payload);
+        }
+
+        WriteHircObj(2, soundId, soundPayload);
+        WriteHircObj(3, actionId, actionPayload);
+        WriteHircObj(4, eventId, eventPayload);
+
+        var parsed = WwiseAudioDecoder.ParseBnk("TEST", ms.ToArray());
+        Assert.Single(parsed.Media);
+        Assert.True(parsed.Media.ContainsKey(wemId));
+        Assert.Equal(fakeWem, parsed.Media[wemId]);
+
+        var resolved = WwiseAudioDecoder.ResolveEventWems(eventId, parsed.HircObjects, parsed.Media.Keys.ToHashSet());
+        Assert.Single(resolved);
+        Assert.Equal(wemId, resolved[0]);
+    }
+
+    [Fact]
+    public void NormalizeCabName_StripsArchivePrefixAndLowercases()
+    {
+        Assert.Equal("cab-2c9c72c1d35866cf72ca7884fe4bdb58",
+            BundleDependencyIndexer.NormalizeCabName("archive:/CAB-2c9c72c1d35866cf72ca7884fe4bdb58/CAB-2c9c72c1d35866cf72ca7884fe4bdb58"));
+    }
+
+    [Fact]
+    public void BundleScanner_ScansSingleObfuscatedBundleFileDirectly()
+    {
+        string tmpFile = Path.Combine(Path.GetTempPath(), $"ubu_single_{Guid.NewGuid():N}.txt");
+        try
+        {
+            byte[] header = Encoding.ASCII.GetBytes("KMZdF2oQabDvjehtruUnityFS\0\0\0\0\x085.x.x\02021.3.32f1\0padding_bytes_here");
+            File.WriteAllBytes(tmpFile, header);
+
+            var report = BundleScanner.Scan(tmpFile);
+
+            Assert.False(report.IsZipInput);
+            Assert.Single(report.Bundles);
+            Assert.Equal(18, report.Bundles[0].HeaderOffset);
+            Assert.Equal("UnityFS", report.Bundles[0].Magic);
+            Assert.Empty(report.Warnings);
+        }
+        finally
+        {
+            if (File.Exists(tmpFile)) File.Delete(tmpFile);
+        }
+    }
+
+    [Fact]
+    public void JsonSettingsStore_PreservesRecentInputs()
+    {
+        string tmpFile = Path.Combine(Path.GetTempPath(), $"ubu_recents_{Guid.NewGuid():N}.json");
+        try
+        {
+            var store = new JsonSettingsStore(tmpFile);
+            var settings = new AppSettings
+            {
+                RecentInputs =
+                [
+                    new RecentInputEntry(@"C:\Bundles\hero.bundle", "bundle", "2026-12-20T00:00:00Z", 1, @"C:\Bundles\hero_unpacked"),
+                    new RecentInputEntry(@"C:\Bundles\pack.zip", "zip", "2026-12-19T12:00:00Z", 42, @"C:\Bundles\pack_unpacked")
+                ]
+            };
+            store.Save(settings);
+
+            var loaded = store.Load();
+            Assert.Equal(2, loaded.RecentInputs.Count);
+            Assert.Equal("bundle", loaded.RecentInputs[0].Kind);
+            Assert.Equal(1, loaded.RecentInputs[0].BundleCount);
+            Assert.Equal(@"C:\Bundles\pack.zip", loaded.RecentInputs[1].Path);
+        }
+        finally
+        {
+            if (File.Exists(tmpFile)) File.Delete(tmpFile);
+        }
+    }
+
+    [Fact]
+    public void AssetBrowserService_RenameFile_RenamesSafelyAndRejectsTraversal()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"ubu_ren_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(Path.Combine(root, "Sprite"));
+        try
+        {
+            string orig = Path.Combine(root, "Sprite", "hero_01.png");
+            File.WriteAllBytes(orig, [137, 80, 78, 71]);
+
+            var svc = new AssetBrowserService();
+            var renamed = svc.RenameFile(root, "Sprite/hero_01.png", "hero_main.png");
+            Assert.Equal("Sprite/hero_main.png", renamed.RelativePath);
+            Assert.Equal("hero_main.png", renamed.Name);
+            Assert.Equal("image", renamed.PreviewKind);
+            Assert.True(File.Exists(Path.Combine(root, "Sprite", "hero_main.png")));
+            Assert.False(File.Exists(orig));
+
+            Assert.Throws<ArgumentException>(() => svc.RenameFile(root, "Sprite/hero_main.png", "../escape.png"));
+            Assert.Throws<ArgumentException>(() => svc.RenameFile(root, "Sprite/hero_main.png", "sub/name.png"));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+}

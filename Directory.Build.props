@@ -1,0 +1,15 @@
+<Project>
+  <PropertyGroup>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <Version>1.0.0</Version>
+    <Authors>higashitaniyume</Authors>
+    <Product>UnityBundleUnpacker</Product>
+    <Description>Desktop and CLI Unity AssetBundle unpacker with chained CAB dependency resolution, header deobfuscation, and Wwise audio decoding.</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/higashitaniyume/UnityBundleUnpacker</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+  </PropertyGroup>
+</Project>

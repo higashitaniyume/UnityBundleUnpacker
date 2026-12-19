@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <RootNamespace>UnityBundleUnpacker.App</RootNamespace>
+    <AssemblyName>UnityBundleUnpacker</AssemblyName>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Unpacker.Core\Unpacker.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="10.0.1" />
+    <PackageReference Include="Microsoft.Extensions.Logging" Version="10.0.1" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Debug" Version="10.0.1" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3856.49" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="..\..\python\**\*" CopyToOutputDirectory="PreserveNewest" LinkBase="python" />
+    <None Include="..\..\tools\vgmstream\**\*" CopyToOutputDirectory="PreserveNewest" LinkBase="tools\vgmstream" Condition="Exists('..\..\tools\vgmstream')" />
+  </ItemGroup>
+
+  <ItemGroup Condition="Exists('WebUI\index.html')">
+    <EmbeddedResource Include="WebUI\**\*" LogicalName="WebUI/%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>
