@@ -40,31 +40,36 @@
 
 ## 快速开始
 
-### 从源码构建与运行桌面端
+根目录提供兼容 **PowerShell 7** 与 **Windows PowerShell 5.1** 的构建与运行脚本：
 
 ```powershell
-# 1. 安装并构建前端（产物输出至 src/Unpacker.App/WebUI）
+# 构建全部（前端 + .NET 解决方案，可选 -Configuration Debug、-SkipFrontend、-Clean、-Test）
+.\build.ps1
+.\build.ps1 -Test
+
+# 运行桌面端（未构建时自动调用 build.ps1；加 -Build 强制重编；加 -DevFrontend 启用前端热重载）
+.\run.ps1
+.\run.ps1 -Build
+.\run.ps1 -InputPath "D:\path\to\bundles_or_file"
+.\run.ps1 -DevFrontend
+
+# 运行命令行工具（所有后续参数自动透传给 CLI）
+.\run.ps1 -Mode Cli env
+.\run.ps1 -Mode Cli setup-venv --mirror tsinghua
+.\run.ps1 -Mode Cli scan "D:\path\to\bundles_or_file"
+.\run.ps1 -Mode Cli unpack "D:\path\to\bundles_or_file" -o "D:\out" --workers 8
+```
+
+如需手动分步执行：
+
+```powershell
+# 构建前端（产物输出至 src/Unpacker.App/WebUI）
 pnpm --dir frontend install
 pnpm --dir frontend build
 
-# 2. 启动桌面端
+# 启动桌面端或命令行
 dotnet run --project src/Unpacker.App/Unpacker.App.csproj
-```
-
-### 命令行工具（CLI）
-
-```powershell
-# 检查本机 Python、UnityPy 与 vgmstream 状态
-dotnet run --project src/Unpacker.Cli -- env
-
-# 一键创建私有 venv 并安装 UnityPy + Pillow
-dotnet run --project src/Unpacker.Cli -- setup-venv --mirror tsinghua
-
-# 扫描文件夹、单个 Bundle 或 ZIP 的混淆头、Catalog 与链式依赖
-dotnet run --project src/Unpacker.Cli -- scan "D:\path\to\bundles_or_file"
-
-# 执行全量解包与音频解码
-dotnet run --project src/Unpacker.Cli -- unpack "D:\path\to\bundles_or_file" -o "D:\out" --workers 8
+dotnet run --project src/Unpacker.Cli -- --help
 ```
 
 ## 自定义解密插件
