@@ -94,9 +94,11 @@ def detect_text_ext(name: str, raw: bytes) -> str:
 
 
 def detect_video_ext(orig_path: str, raw: bytes) -> str:
+    if raw.startswith(b"CRID"):
+        return ".usm"
     if orig_path:
         ext = Path(orig_path).suffix.lower()
-        if ext in (".webm", ".mp4", ".mov", ".ogv", ".avi", ".mkv", ".m4v", ".asf", ".wmv", ".mpg", ".mpeg"):
+        if ext in (".webm", ".mp4", ".mov", ".ogv", ".avi", ".mkv", ".m4v", ".asf", ".wmv", ".mpg", ".mpeg", ".usm"):
             return ext
     if raw.startswith(b"\x1a\x45\xdf\xa3"):
         return ".webm"

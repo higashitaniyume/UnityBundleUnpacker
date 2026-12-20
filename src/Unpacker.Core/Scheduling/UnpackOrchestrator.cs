@@ -10,6 +10,7 @@ using UnityBundleUnpacker.Core.Browsing;
 using UnityBundleUnpacker.Core.Indexing;
 using UnityBundleUnpacker.Core.Models;
 using UnityBundleUnpacker.Core.RuntimeEnv;
+using UnityBundleUnpacker.Core.Video;
 using UnityBundleUnpacker.Core.WorkerBridge;
 
 namespace UnityBundleUnpacker.Core.Scheduling;
@@ -28,17 +29,20 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
     private readonly IPythonEnvironmentService _envManager;
     private readonly IBundleIndexingService _indexer;
     private readonly IWwiseAudioService _audioService;
+    private readonly IUsmVideoService _videoService;
     private readonly ILogger<UnpackOrchestrator> _logger;
 
     public UnpackOrchestrator(
         IPythonEnvironmentService envManager,
         IBundleIndexingService? indexer = null,
         IWwiseAudioService? audioService = null,
+        IUsmVideoService? videoService = null,
         ILogger<UnpackOrchestrator>? logger = null)
     {
         _envManager = envManager;
         _indexer = indexer ?? new BundleIndexingService();
         _audioService = audioService ?? new WwiseAudioService();
+        _videoService = videoService ?? new UsmVideoService();
         _logger = logger ?? NullLogger<UnpackOrchestrator>.Instance;
     }
 
@@ -55,11 +59,15 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
         {
             ct.ThrowIfCancellationRequested();
 
-            var env = await _envManager.InspectAsync(options.CustomPythonPath, options.UseSystemPythonDirectly, ct).ConfigureAwait(false);
+            var env = await _envManager.InspectAsync(
+                options.CustomPythonPath,
+                options.UseSystemPythonDirectly,
+                ct,
+                options.CustomFfmpegPath).ConfigureAwait(false);
             Directory.CreateDirectory(options.OutputDir);
 
             onLog?.Invoke(new("info", "Env",
-                $"运行环境: Python={env.ActivePythonPath ?? "(未配置)"} | UnityPy={env.UnityPyVersion ?? "-"} | vgmstream={(env.VgmstreamReady ? "OK" : "未就绪")}"));
+                $"运行环境: Python={env.ActivePythonPath ?? "(未配置)"} | UnityPy={env.UnityPyVersion ?? "-"} | vgmstream={(env.VgmstreamReady ? "OK" : "未就绪")} | FFmpeg={(env.FfmpegReady ? (env.FfmpegVersion ?? "OK") : "未就绪")}"));
 
             string effectiveInput = options.InputPath;
             ScanResult scan;
@@ -100,7 +108,7 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
             }
             _logger.LogInformation("Indexed {Count} bundles ({Chained} chained) from {Input}", scan.TotalBundles, scan.ChainedBundleCount, options.InputPath);
             onLog?.Invoke(new("info", "Index",
-                $"索引就绪: {scan.TotalBundles} 个 Bundle ({scan.TotalBundleBytes / (1024.0 * 1024.0):F1} MB), 链式依赖={scan.ChainedBundleCount}, 缺失外部CAB={scan.MissingExternalCabCount}, 混淆头={scan.ObfuscatedBundleCount}, 散装音频={scan.LooseAudioCount}"));
+                $"索引就绪: {scan.TotalBundles} 个 Bundle ({scan.TotalBundleBytes / (1024.0 * 1024.0):F1} MB), 链式依赖={scan.ChainedBundleCount}, 缺失外部CAB={scan.MissingExternalCabCount}, 混淆头={scan.ObfuscatedBundleCount}, 散装音频={scan.LooseAudioCount}, 散装USM={scan.LooseVideoCount}"));
 
             // Auto-resolve sibling chained dependencies when unpacking a single bundle with missing external CABs
             var bundleById = scan.Bundles.ToDictionary(b => b.Id, b => b, StringComparer.Ordinal);
@@ -250,6 +258,7 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
             var allSkipped = new Dictionary<string, int>(StringComparer.Ordinal);
             var allObjectTypes = new Dictionary<string, int>(StringComparer.Ordinal);
             var extractedBanks = new List<string>();
+            var extractedUsms = new List<string>();
             var allErrors = new List<UnpackError>();
             int failedBundles = 0;
             var partialResults = new System.Collections.Concurrent.ConcurrentBag<WorkerJobResult>();
@@ -260,7 +269,7 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
             {
                 int workerCount = Math.Min(options.MaxWorkers, jobs.Count);
                 onLog?.Invoke(new("info", "Unpack",
-                    $"启动 {workerCount} 个 Python Worker | 导出类型=[{string.Join(", ", options.ExportTypes)}] | 待处理={jobs.Count} 包 ({totalBundleBytes / (1024.0 * 1024.0):F1} MB) | 链式依赖={chainedResolved} | Wwise转码={(options.DecodeWwiseAudio ? "开" : "关")}"));
+                    $"启动 {workerCount} 个 Python Worker | 导出类型=[{string.Join(", ", options.ExportTypes)}] | 待处理={jobs.Count} 包 ({totalBundleBytes / (1024.0 * 1024.0):F1} MB) | 链式依赖={chainedResolved} | Wwise转码={(options.DecodeWwiseAudio ? "开" : "关")} | USM转码={(options.DecodeUsmVideo ? $"开({options.UsmOutputFormat})" : "关")}"));
                 onProgress?.Invoke(new UnpackProgressEvent(
                     Phase: "unpack",
                     Completed: 0,
@@ -457,6 +466,7 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
                 foreach (var (k, v) in r.Skipped) allSkipped[k] = allSkipped.GetValueOrDefault(k) + v;
                 foreach (var (k, v) in r.ObjectTypes) allObjectTypes[k] = allObjectTypes.GetValueOrDefault(k) + v;
                 extractedBanks.AddRange(r.ExtractedBanks);
+                if (r.ExtractedUsms is { Count: > 0 }) extractedUsms.AddRange(r.ExtractedUsms);
                 if (r.Errors.Count > 0)
                 {
                     if (r.WorkerCrashed) failedBundles++;
@@ -470,7 +480,7 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
             if (jobs.Count > 0)
             {
                 onLog?.Invoke(new("info", "Unpack",
-                    $"Bundle 阶段{(wasCancelled ? "已停止" : "完成")}: 已处理 {workerResults.Count}/{jobs.Count} 包, 提取 Wwise Bank={extractedBanks.Count} 个, 耗时 {sw.Elapsed.TotalSeconds:F2}s"));
+                    $"Bundle 阶段{(wasCancelled ? "已停止" : "完成")}: 已处理 {workerResults.Count}/{jobs.Count} 包, 提取 Wwise Bank={extractedBanks.Count} 个, 提取 CRI USM={extractedUsms.Count} 个, 耗时 {sw.Elapsed.TotalSeconds:F2}s"));
 
                 if (!wasCancelled && allExported.Values.Sum() == 0 && allObjectTypes.Count > 0)
                 {
@@ -528,6 +538,67 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
                 }
             }
 
+            // Decode CRIWARE .usm videos via C# CRID demuxer + FFmpeg into VideoClip/Decoded/
+            var videoTracks = new List<VideoTranscodeManifestEntry>();
+            bool wantVideo = !wasCancelled && options.DecodeUsmVideo && options.ExportTypes.Contains("VideoClip", StringComparer.OrdinalIgnoreCase);
+            var looseVideos = options.IncludeLooseVideo && !targetedBundleRun && scan.LooseVideoFiles is { Count: > 0 }
+                ? scan.LooseVideoFiles
+                : [];
+
+            if (wantVideo && (extractedUsms.Count > 0 || looseVideos.Count > 0))
+            {
+                if (env.FfmpegPath is not null)
+                {
+                    ulong? decryptKey = null;
+                    if (!string.IsNullOrWhiteSpace(options.UsmDecryptKey))
+                    {
+                        if (CriUsmDemuxer.TryParseKey(options.UsmDecryptKey, out ulong parsedKey))
+                        {
+                            decryptKey = parsedKey;
+                        }
+                        else
+                        {
+                            onLog?.Invoke(new("warn", "Video", $"无法解析 CRI 解密密钥 \"{options.UsmDecryptKey}\"，将尝试按未加密 USM 处理。"));
+                        }
+                    }
+
+                    onProgress?.Invoke(new UnpackProgressEvent("video", 0, extractedUsms.Count + looseVideos.Count, runningExported, runningErrors, sw.Elapsed.TotalSeconds, null, "正在解复用并转码 CRI USM 视频..."));
+                    try
+                    {
+                        videoTracks = await _videoService.DecodeAllAsync(
+                            extractedUsms,
+                            looseVideos,
+                            options.OutputDir,
+                            env.FfmpegPath,
+                            env.VgmstreamPath,
+                            options.UsmOutputFormat,
+                            decryptKey,
+                            Math.Min(options.MaxWorkers, 4),
+                            onProgress,
+                            ct,
+                            onLog).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        wasCancelled = true;
+                    }
+                    if (ct.IsCancellationRequested) wasCancelled = true;
+
+                    int videosOk = videoTracks.Count(t => t.Success);
+                    if (videosOk > 0)
+                        allExported["UsmDecoded(.mp4/.webm)"] = videosOk;
+                    foreach (var failedVideo in videoTracks.Where(t => !t.Success))
+                    {
+                        allErrors.Add(new UnpackError("video", failedVideo.SourceUsmFile, "CriUsm", null, failedVideo.Error ?? "FFmpeg transcode failed"));
+                    }
+                }
+                else
+                {
+                    onLog?.Invoke(new("warn", "Video", $"已提取 {extractedUsms.Count + looseVideos.Count} 个 .usm 视频，但未检测到 FFmpeg，已跳过转码（安装或配置 ffmpeg.exe 后可在输出树右键一键转码为 MP4/WebM）。"));
+                    allErrors.Add(new UnpackError("video", "ffmpeg", "ToolMissing", null, "未找到 ffmpeg.exe，已跳过 CRI USM 视频转码（原始 .usm 已保存在 VideoClip/CRI_USM/）。"));
+                }
+            }
+
             // Persist incremental bundle -> output provenance index (<outputDir>/bundle_outputs.json)
             if (workerResults.Count > 0)
             {
@@ -559,6 +630,10 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
                     {
                         BundleOutputIndexStore.AttachDecodedWwiseTracks(options.OutputDir, audioTracks);
                     }
+                    if (videoTracks.Count > 0)
+                    {
+                        BundleOutputIndexStore.AttachDecodedUsmVideos(options.OutputDir, videoTracks);
+                    }
                 }
                 catch
                 {
@@ -586,7 +661,10 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
                 AudioTracks: audioTracks,
                 MissingExternalCabCount: targetMissingCabCount,
                 MissingCabSummary: targetMissingCabSummary,
-                ExportTypesUsed: [.. options.ExportTypes]
+                ExportTypesUsed: [.. options.ExportTypes],
+                VideosDecoded: videoTracks.Count(t => t.Success),
+                VideosFailed: videoTracks.Count(t => !t.Success),
+                VideoTracks: videoTracks
             );
 
             if (!wasCancelled)

@@ -28,10 +28,10 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger,
 } from '@/components/ui/context-menu';
-import { bridge, previewUrl, type OutputFileItem } from '@/lib/bridge';
+import { bridge, previewUrl, type OutputFileItem, type UsmProbeInfo } from '@/lib/bridge';
 import { matchBundleOutputFiles } from '@/lib/bundleOutputs';
 import { folderContainsPath } from '@/lib/fileTree';
-import { formatBytes, isWwiseAudioExt, joinWindowsPath, splitFileName } from '@/lib/utils';
+import { formatBytes, isCriUsmExt, isWwiseAudioExt, joinWindowsPath, splitFileName } from '@/lib/utils';
 import { useUnpackerStore } from '@/store/useUnpackerStore';
 
 export function AssetViewportPanel() {
@@ -45,37 +45,63 @@ export function AssetViewportPanel() {
     scanning,
     unpacking,
     decodingAudio,
+    decodingVideo,
     env,
     selectFile,
     selectOutputFolder,
     clearOutputBundleScope,
     setViewportMode,
     decodeAudioFiles,
+    decodeUsmFiles,
+    focusPanels,
   } = useUnpackerStore();
 
-  const isBusy = scanning || unpacking || decodingAudio;
+  const isBusy = scanning || unpacking || decodingAudio || decodingVideo;
 
   const [checker, setChecker] = useState(true);
   const [zoom, setZoom] = useState<'fit' | number>('fit');
   const [naturalSize, setNaturalSize] = useState<{ w: number; h: number } | null>(null);
   const [textData, setTextData] = useState<{ text: string; truncated: boolean } | null>(null);
+  const [usmInfo, setUsmInfo] = useState<UsmProbeInfo | null>(null);
   const [cols, setCols] = useState(4);
   const galleryRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setZoom('fit');
     setNaturalSize(null);
-    if (!selectedFile || selectedFile.previewKind !== 'text' || !browserDir) {
+    setUsmInfo(null);
+    if (!selectedFile || !browserDir) {
       setTextData(null);
       return;
     }
-    bridge
-      .call<{ text: string; truncated: boolean }>('browser.readText', {
-        outputDir: browserDir,
-        relativePath: selectedFile.relativePath,
-      })
-      .then(setTextData)
-      .catch(() => setTextData({ text: '读取文本预览失败。', truncated: false }));
+    if (selectedFile.previewKind === 'text') {
+      bridge
+        .call<{ text: string; truncated: boolean }>('browser.readText', {
+          outputDir: browserDir,
+          relativePath: selectedFile.relativePath,
+        })
+        .then(setTextData)
+        .catch(() => setTextData({ text: '读取文本预览失败。', truncated: false }));
+      return;
+    }
+    setTextData(null);
+    if (isCriUsmExt(selectedFile.extension)) {
+      let cancelled = false;
+      bridge
+        .call<UsmProbeInfo>('video.inspectUsm', {
+          outputDir: browserDir,
+          relativePath: selectedFile.relativePath,
+        })
+        .then((info) => {
+          if (!cancelled) setUsmInfo(info);
+        })
+        .catch(() => {
+          if (!cancelled) setUsmInfo(null);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
   }, [selectedFile, browserDir]);
 
   // Responsive column count for virtualized thumbnail gallery
@@ -100,6 +126,11 @@ export function AssetViewportPanel() {
 
   const galleryWwisePaths = useMemo(
     () => galleryFiles.filter((f) => isWwiseAudioExt(f.extension)).map((f) => f.relativePath),
+    [galleryFiles]
+  );
+
+  const galleryUsmPaths = useMemo(
+    () => galleryFiles.filter((f) => isCriUsmExt(f.extension)).map((f) => f.relativePath),
     [galleryFiles]
   );
 
@@ -193,21 +224,42 @@ export function AssetViewportPanel() {
         </div>
 
         {/* Right controls for Gallery Mode */}
-        {viewportMode === 'gallery' && galleryWwisePaths.length > 0 && (
-          <button
-            type="button"
-            disabled={isBusy || !env?.vgmstreamReady || !browserDir}
-            onClick={() =>
-              decodeAudioFiles(galleryWwisePaths, {
-                label: `${selectedOutputFolder ?? '全部输出'} (${galleryWwisePaths.length} 个 Wwise 音频)`,
-              })
-            }
-            className="inline-flex h-5.5 items-center gap-1 rounded-xs bg-primary px-2 text-[11px] font-medium text-primary-foreground hover:opacity-90 disabled:opacity-40 cursor-pointer shrink-0"
-            title="将当前视图中所有 .bnk / .pck / .wem 一键解码为 WAV"
-          >
-            <AudioLines className="h-3 w-3" aria-hidden="true" />
-            <span>一键转码 WAV ({galleryWwisePaths.length})</span>
-          </button>
+        {viewportMode === 'gallery' && (galleryWwisePaths.length > 0 || galleryUsmPaths.length > 0) && (
+          <div className="flex items-center gap-1 shrink-0">
+            {galleryWwisePaths.length > 0 && (
+              <button
+                type="button"
+                disabled={isBusy || !env?.vgmstreamReady || !browserDir}
+                onClick={() =>
+                  decodeAudioFiles(galleryWwisePaths, {
+                    label: `${selectedOutputFolder ?? '全部输出'} (${galleryWwisePaths.length} 个 Wwise 音频)`,
+                  })
+                }
+                className="inline-flex h-5.5 items-center gap-1 rounded-xs bg-primary px-2 text-[11px] font-medium text-primary-foreground hover:opacity-90 disabled:opacity-40 cursor-pointer shrink-0"
+                title="将当前视图中所有 .bnk / .pck / .wem 一键解码为 WAV"
+              >
+                <AudioLines className="h-3 w-3" aria-hidden="true" />
+                <span>一键转码 WAV ({galleryWwisePaths.length})</span>
+              </button>
+            )}
+            {galleryUsmPaths.length > 0 && (
+              <button
+                type="button"
+                disabled={isBusy || !env?.ffmpegReady || !browserDir}
+                onClick={() =>
+                  decodeUsmFiles(galleryUsmPaths, {
+                    format: 'mp4',
+                    label: `${selectedOutputFolder ?? '全部输出'} (${galleryUsmPaths.length} 个 USM)`,
+                  })
+                }
+                className="inline-flex h-5.5 items-center gap-1 rounded-xs bg-primary px-2 text-[11px] font-medium text-primary-foreground hover:opacity-90 disabled:opacity-40 cursor-pointer shrink-0"
+                title="将当前视图中所有 .usm 一键转码为 MP4 到 VideoClip/Decoded"
+              >
+                <Film className="h-3 w-3" aria-hidden="true" />
+                <span>一键转码 MP4 ({galleryUsmPaths.length})</span>
+              </button>
+            )}
+          </div>
         )}
 
         {/* Right controls for Single Asset Canvas */}
@@ -219,6 +271,20 @@ export function AssetViewportPanel() {
               </span>
             )}
             <span className="ide-mono text-[10.5px] text-muted-foreground mr-1">{formatBytes(selectedFile.sizeBytes)}</span>
+
+            {selectedFile.previewKind === 'video' && (
+              <button
+                type="button"
+                onClick={() => setChecker((v) => !v)}
+                className={`h-5 px-1.5 rounded-xs cursor-pointer inline-flex items-center gap-1 ${
+                  checker ? 'bg-primary text-primary-foreground' : 'hover:bg-accent'
+                }`}
+                title="切换透明棋盘格 / 纯黑背景（适合检查透明 WebM）"
+                aria-label="切换透明棋盘格背景"
+              >
+                <Grid2x2 className="h-3 w-3" />
+              </button>
+            )}
 
             {selectedFile.previewKind === 'image' && (
               <>
@@ -335,13 +401,22 @@ export function AssetViewportPanel() {
                         active={selectedFile?.relativePath === item.relativePath}
                         browserDir={browserDir}
                         canDecodeWwise={!isBusy && Boolean(env?.vgmstreamReady) && Boolean(browserDir)}
+                        canDecodeUsm={!isBusy && Boolean(env?.ffmpegReady) && Boolean(browserDir)}
                         folderWwisePaths={galleryWwisePaths}
+                        folderUsmPaths={galleryUsmPaths}
                         onSelect={() => selectFile(item, false)}
                         onOpen={() => selectFile(item, true)}
                         onDecodeSingle={() => decodeAudioFiles([item.relativePath], { label: item.name })}
                         onDecodeFolder={() =>
                           decodeAudioFiles(galleryWwisePaths, {
                             label: `${selectedOutputFolder ?? '当前视图'} (${galleryWwisePaths.length} 个音频)`,
+                          })
+                        }
+                        onDecodeUsmSingle={(fmt) => decodeUsmFiles([item.relativePath], { format: fmt, label: item.name })}
+                        onDecodeUsmFolder={(fmt) =>
+                          decodeUsmFiles(galleryUsmPaths, {
+                            format: fmt,
+                            label: `${selectedOutputFolder ?? '当前视图'} (${galleryUsmPaths.length} 个 USM)`,
                           })
                         }
                         onCopy={copyTextVal}
@@ -356,7 +431,7 @@ export function AssetViewportPanel() {
       ) : (
         <div
           className={`flex-1 min-h-0 flex items-center justify-center p-3 scroller ${
-            selectedFile?.previewKind === 'image' && checker ? 'checkerboard' : ''
+            (selectedFile?.previewKind === 'image' || selectedFile?.previewKind === 'video') && checker ? 'checkerboard' : ''
           }`}
         >
           {!selectedFile && (
@@ -400,7 +475,14 @@ export function AssetViewportPanel() {
             </div>
           )}
           {selectedFile?.previewKind === 'video' && (
-            <video key={selectedFile.relativePath} controls autoPlay className="max-w-full max-h-full bg-black" src={previewUrl(selectedFile.relativePath)} />
+            <video
+              key={selectedFile.relativePath}
+              controls
+              autoPlay
+              loop
+              className={`max-w-full max-h-full ${checker ? 'bg-transparent' : 'bg-black'}`}
+              src={previewUrl(selectedFile.relativePath)}
+            />
           )}
           {selectedFile?.previewKind === 'text' && (
             <pre
@@ -432,7 +514,91 @@ export function AssetViewportPanel() {
               )}
             </div>
           )}
-          {selectedFile?.previewKind === 'binary' && !isWwiseAudioExt(selectedFile.extension) && (
+          {selectedFile?.previewKind === 'binary' && isCriUsmExt(selectedFile.extension) && (
+            <div className="flex flex-col items-center gap-3 w-full max-w-lg rounded-xs border border-fuchsia-500/35 bg-secondary/45 p-6 text-center">
+              <Film className="h-10 w-10 text-fuchsia-400" aria-hidden="true" />
+              <div className="ide-mono text-[12.5px] font-medium text-foreground break-all">{selectedFile.name}</div>
+              <div className="text-[11.5px] text-muted-foreground">
+                CRIWARE USM 视频容器 ({formatBytes(selectedFile.sizeBytes)})，可解复用并通过 FFmpeg 转码导出至 <code className="ide-mono">VideoClip/Decoded/</code>。
+              </div>
+              {usmInfo?.valid && (
+                <div className="flex flex-wrap justify-center gap-1.5 ide-mono text-[10.5px]">
+                  <span className="rounded-xs border border-border bg-card px-2 py-0.5 text-sky-400">
+                    {usmInfo.displayWidth}×{usmInfo.displayHeight}
+                    {usmInfo.codedWidth !== usmInfo.displayWidth || usmInfo.codedHeight !== usmInfo.displayHeight
+                      ? ` (编码 ${usmInfo.codedWidth}×${usmInfo.codedHeight})`
+                      : ''}
+                  </span>
+                  <span className="rounded-xs border border-border bg-card px-2 py-0.5 text-foreground">
+                    {usmInfo.frameRate.toFixed(2).replace(/\.00$/, '')} fps · {usmInfo.totalFrames} 帧 · {usmInfo.durationSeconds.toFixed(2)}s
+                  </span>
+                  <span className="rounded-xs border border-border bg-card px-2 py-0.5 text-muted-foreground">
+                    {usmInfo.videoCodec}
+                  </span>
+                  <span
+                    className={`rounded-xs border px-2 py-0.5 ${
+                      usmInfo.hasAlpha
+                        ? 'border-fuchsia-500/45 bg-fuchsia-500/15 text-fuchsia-300'
+                        : 'border-border bg-card text-muted-foreground'
+                    }`}
+                  >
+                    {usmInfo.hasAlpha ? '双流透明 @SFV + @ALP' : '单流 @SFV'}
+                  </span>
+                  {usmInfo.audioStreamCount > 0 && (
+                    <span className="rounded-xs border border-amber-500/40 bg-amber-500/12 px-2 py-0.5 text-amber-300">
+                      音轨 ×{usmInfo.audioStreamCount} ({usmInfo.audioCodec ?? '@SFA'})
+                    </span>
+                  )}
+                  {usmInfo.isEncrypted && (
+                    <span className="rounded-xs border border-red-500/40 bg-red-500/12 px-2 py-0.5 text-red-300">
+                      已加密（需 64 位 CRI 密钥）
+                    </span>
+                  )}
+                </div>
+              )}
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={isBusy || !env?.ffmpegReady || !browserDir}
+                  onClick={() => decodeUsmFiles([selectedFile.relativePath], { format: 'mp4', label: selectedFile.name })}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-xs bg-primary px-3.5 text-[12px] font-medium text-primary-foreground hover:opacity-90 disabled:opacity-40 cursor-pointer"
+                >
+                  <Film className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>一键转码为 MP4</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isBusy || !env?.ffmpegReady || !browserDir}
+                  onClick={() => decodeUsmFiles([selectedFile.relativePath], { format: 'webm', label: selectedFile.name })}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-xs border border-border bg-card px-3 text-[12px] font-medium text-foreground hover:bg-accent disabled:opacity-40 cursor-pointer"
+                >
+                  <Film className="h-3.5 w-3.5 text-fuchsia-400" aria-hidden="true" />
+                  <span>转码为透明 WebM</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isBusy || !env?.ffmpegReady || !browserDir}
+                  onClick={() => decodeUsmFiles([selectedFile.relativePath], { format: 'auto', label: selectedFile.name })}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-xs border border-border bg-card px-3 text-[12px] text-foreground hover:bg-accent disabled:opacity-40 cursor-pointer"
+                >
+                  <span>智能转码</span>
+                </button>
+              </div>
+              {!env?.ffmpegReady && (
+                <div className="flex flex-col items-center gap-1.5 text-[11px] text-amber-400">
+                  <span>未检测到 FFmpeg，无法转码 .usm 视频。</span>
+                  <button
+                    type="button"
+                    onClick={() => focusPanels(['runtime'])}
+                    className="rounded-xs border border-amber-500/45 bg-amber-500/12 px-2.5 py-0.5 text-[11px] text-amber-300 hover:bg-amber-500/20 cursor-pointer"
+                  >
+                    前往「运行环境」配置 ffmpeg.exe
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+          {selectedFile?.previewKind === 'binary' && !isWwiseAudioExt(selectedFile.extension) && !isCriUsmExt(selectedFile.extension) && (
             <div className="text-center text-muted-foreground ide-mono text-xs">
               Binary Asset ({selectedFile.extension || 'raw'} · {formatBytes(selectedFile.sizeBytes)})
             </div>
@@ -448,26 +614,35 @@ function GalleryTile({
   active,
   browserDir,
   canDecodeWwise,
+  canDecodeUsm,
   folderWwisePaths,
+  folderUsmPaths,
   onSelect,
   onOpen,
   onDecodeSingle,
   onDecodeFolder,
+  onDecodeUsmSingle,
+  onDecodeUsmFolder,
   onCopy,
 }: {
   item: OutputFileItem;
   active: boolean;
   browserDir: string;
   canDecodeWwise: boolean;
+  canDecodeUsm: boolean;
   folderWwisePaths: string[];
+  folderUsmPaths: string[];
   onSelect: () => void;
   onOpen: () => void;
   onDecodeSingle: () => void;
   onDecodeFolder: () => void;
+  onDecodeUsmSingle: (fmt: 'auto' | 'mp4' | 'webm') => void;
+  onDecodeUsmFolder: (fmt: 'auto' | 'mp4' | 'webm') => void;
   onCopy: (label: string, val: string) => void;
 }) {
   const [stem, ext] = splitFileName(item.name);
   const isWwise = isWwiseAudioExt(item.extension);
+  const isUsm = isCriUsmExt(item.extension);
   const fullPath = browserDir ? joinWindowsPath(browserDir, item.relativePath) : item.relativePath;
 
   return (
@@ -501,6 +676,8 @@ function GalleryTile({
               <Music className="h-7 w-7 text-amber-400" aria-hidden="true" />
             ) : isWwise ? (
               <AudioLines className="h-7 w-7 text-violet-400" aria-hidden="true" />
+            ) : isUsm ? (
+              <Film className="h-7 w-7 text-fuchsia-400" aria-hidden="true" />
             ) : item.previewKind === 'video' ? (
               <Film className="h-7 w-7 text-violet-400" aria-hidden="true" />
             ) : item.previewKind === 'text' ? (
@@ -534,6 +711,29 @@ function GalleryTile({
               <ContextMenuItem disabled={!canDecodeWwise} onSelect={onDecodeFolder}>
                 <Music className="h-3.5 w-3.5 text-amber-400" />
                 <span>解码当前目录全部 Wwise 音频 ({folderWwisePaths.length})</span>
+              </ContextMenuItem>
+            )}
+            <ContextMenuSeparator />
+          </>
+        )}
+        {isUsm && (
+          <>
+            <ContextMenuItem disabled={!canDecodeUsm} onSelect={() => onDecodeUsmSingle('mp4')}>
+              <Film className="h-3.5 w-3.5 text-fuchsia-400" />
+              <span>一键转码为 MP4</span>
+            </ContextMenuItem>
+            <ContextMenuItem disabled={!canDecodeUsm} onSelect={() => onDecodeUsmSingle('webm')}>
+              <Film className="h-3.5 w-3.5 text-violet-400" />
+              <span>一键转码为透明 WebM</span>
+            </ContextMenuItem>
+            <ContextMenuItem disabled={!canDecodeUsm} onSelect={() => onDecodeUsmSingle('auto')}>
+              <Film className="h-3.5 w-3.5 text-sky-400" />
+              <span>智能转码 (自动透明)</span>
+            </ContextMenuItem>
+            {folderUsmPaths.length > 1 && (
+              <ContextMenuItem disabled={!canDecodeUsm} onSelect={() => onDecodeUsmFolder('mp4')}>
+                <Film className="h-3.5 w-3.5 text-amber-400" />
+                <span>批量转码当前视图全部 USM ({folderUsmPaths.length}) → MP4</span>
               </ContextMenuItem>
             )}
             <ContextMenuSeparator />

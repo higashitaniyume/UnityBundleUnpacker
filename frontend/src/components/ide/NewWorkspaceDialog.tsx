@@ -30,6 +30,7 @@ export function NewWorkspaceDialog({ open, onClose }: NewWorkspaceDialogProps) {
     outputDir,
     unpacking,
     decodingAudio,
+    decodingVideo,
     settings,
     createWorkspace,
     openWorkspace,
@@ -42,7 +43,7 @@ export function NewWorkspaceDialog({ open, onClose }: NewWorkspaceDialogProps) {
   const mode = workspaceDialogMode ?? 'create';
   const isSaveSession = mode === 'save-session';
   const isOpenSource = mode === 'open-source';
-  const jobActive = unpacking || decodingAudio;
+  const jobActive = unpacking || decodingAudio || decodingVideo;
 
   const [tab, setTab] = useState<'new' | 'existing'>('new');
   const [dirPath, setDirPath] = useState('');
@@ -70,7 +71,7 @@ export function NewWorkspaceDialog({ open, onClose }: NewWorkspaceDialogProps) {
     const sourceHint = isOpenSource ? pendingOpenSource?.path ?? '' : isSaveSession ? inputPath : '';
     if (sourceHint.trim()) {
       const { leaf } = splitPathLeaf(sourceHint);
-      const cleanName = leaf.replace(/\.(zip|bundle|ab|unity3d|bnk|pck|wem)$/i, '') || leaf;
+      const cleanName = leaf.replace(/\.(zip|bundle|ab|unity3d|bnk|pck|wem|usm)$/i, '') || leaf;
       setWsName(cleanName);
     } else {
       setWsName('');
@@ -446,7 +447,7 @@ export function NewWorkspaceDialog({ open, onClose }: NewWorkspaceDialogProps) {
                   {effectivePath}\
                 </div>
                 <div className="pl-3">├── ubu.json （工作区清单、源路径与配置状态）</div>
-                <div className="pl-3">├── output\ （所有解包产物与 WAV 输出）</div>
+                <div className="pl-3">├── output\ （所有解包产物与 WAV / MP4 / WebM 输出）</div>
                 <div className="pl-3">├── logs\ （每次扫描/解包/转码自动归档日志）</div>
                 <div className="pl-3">└── cache\ （临时暂存与缓存，支持一键清理）</div>
               </div>

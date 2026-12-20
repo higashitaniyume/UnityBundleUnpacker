@@ -1,4 +1,4 @@
-import { Cpu, Monitor, Moon, Music, Sun } from 'lucide-react';
+import { Cpu, Film, Monitor, Moon, Music, Sun } from 'lucide-react';
 import { useUnpackerStore } from '@/store/useUnpackerStore';
 
 interface StatusBarProps {
@@ -16,10 +16,11 @@ export function StatusBar({ onOpenProgressPanel, onOpenRuntimePanel, onOpenProbl
     scanning,
     unpacking,
     decodingAudio,
+    decodingVideo,
     settings,
     patchSettings,
   } = useUnpackerStore();
-  const isBusy = scanning || unpacking || decodingAudio;
+  const isBusy = scanning || unpacking || decodingAudio || decodingVideo;
   const isDeterminate = progress !== null && progress.total > 0;
 
   const exportedTotal = summary
@@ -31,7 +32,9 @@ export function StatusBar({ onOpenProgressPanel, onOpenRuntimePanel, onOpenProbl
     ? `${progress?.message ?? 'Scanning...'}${currentHint}`
     : decodingAudio
       ? `${progress?.message ?? 'Decoding Wwise audio...'}${currentHint}`
-      : unpacking
+      : decodingVideo
+        ? `${progress?.message ?? 'Transcoding CRI USM video...'}${currentHint}`
+        : unpacking
         ? `${progress?.phase ?? 'unpack'}: ${progress?.completed ?? 0}/${progress?.total ?? 0} (${progress?.exportedFiles ?? 0} files)${currentHint}`
         : summary
           ? summary.cancelled
@@ -108,6 +111,20 @@ export function StatusBar({ onOpenProgressPanel, onOpenRuntimePanel, onOpenProbl
         >
           <Music className="h-3 w-3" />
           <span>vgmstream: {env?.vgmstreamReady ? 'OK' : 'N/A'}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenRuntimePanel}
+          className="inline-flex items-center gap-1 px-1.5 h-5 hover:bg-white/15 rounded-xs cursor-pointer"
+          title={
+            env?.ffmpegReady
+              ? `FFmpeg ${env.ffmpegVersion ?? ''} (${env.ffmpegPath ?? ''})${env.ffprobeReady ? ' + FFprobe' : ''}`
+              : '未检测到 FFmpeg（点击前往运行环境配置）'
+          }
+        >
+          <Film className="h-3 w-3" />
+          <span>FFmpeg: {env?.ffmpegReady ? 'OK' : 'N/A'}</span>
         </button>
 
         <button

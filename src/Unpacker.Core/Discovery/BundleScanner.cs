@@ -26,7 +26,8 @@ public sealed record DiscoveryReport(
     List<LooseAudioEntry> LooseAudioFiles,
     List<string> CatalogPaths,
     List<(string ZipEntryName, byte[] Content)> ZipCatalogs,
-    List<string> Warnings
+    List<string> Warnings,
+    List<LooseVideoEntry>? LooseVideoFiles = null
 );
 
 public static class BundleScanner
@@ -55,6 +56,11 @@ public static class BundleScanner
     private static readonly HashSet<string> LooseAudioExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
         ".bnk", ".pck", ".wem"
+    };
+
+    private static readonly HashSet<string> LooseVideoExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".usm"
     };
 
     public static (bool IsNetwork, string Warning) CheckSlowDrive(string path)
@@ -109,27 +115,28 @@ public static class BundleScanner
         var (isNet, driveWarn) = CheckSlowDrive(fullPath);
         var bundles = new List<DiscoveredBundleCandidate>();
         var looseAudio = new List<LooseAudioEntry>();
+        var looseVideo = new List<LooseVideoEntry>();
         var catalogPaths = new List<string>();
         var zipCatalogs = new List<(string, byte[])>();
         var warnings = new List<string>();
 
         if (File.Exists(fullPath) && fullPath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
         {
-            ScanZip(fullPath, bundles, looseAudio, zipCatalogs, warnings, ct, onFileVisited);
-            return new DiscoveryReport(fullPath, true, isNet, driveWarn, bundles, looseAudio, catalogPaths, zipCatalogs, warnings);
+            ScanZip(fullPath, bundles, looseAudio, looseVideo, zipCatalogs, warnings, ct, onFileVisited);
+            return new DiscoveryReport(fullPath, true, isNet, driveWarn, bundles, looseAudio, catalogPaths, zipCatalogs, warnings, looseVideo);
         }
 
         if (File.Exists(fullPath))
         {
-            // Single bundle or audio file selected directly — bypass extension skip list so disguised bundles still open
+            // Single bundle, audio, or USM video file selected directly — bypass extension skip list so disguised bundles still open
             string parent = Path.GetDirectoryName(fullPath) ?? fullPath;
             onFileVisited?.Invoke(Path.GetFileName(fullPath), 1, 1, 0);
-            InspectDiskFile(fullPath, parent, bundles, looseAudio, catalogPaths, warnings, singleFileMode: true);
-            if (bundles.Count == 0 && looseAudio.Count == 0 && catalogPaths.Count == 0)
+            InspectDiskFile(fullPath, parent, bundles, looseAudio, looseVideo, catalogPaths, warnings, singleFileMode: true);
+            if (bundles.Count == 0 && looseAudio.Count == 0 && looseVideo.Count == 0 && catalogPaths.Count == 0)
             {
-                warnings.Add($"文件 \"{Path.GetFileName(fullPath)}\" 前 {MagicScanWindowBytes} 字节内未检测到 Unity AssetBundle 文件头 (UnityFS/UnityWeb/UnityRaw) 或 Wwise 音频 (.bnk/.pck/.wem)。");
+                warnings.Add($"文件 \"{Path.GetFileName(fullPath)}\" 前 {MagicScanWindowBytes} 字节内未检测到 Unity AssetBundle 文件头 (UnityFS/UnityWeb/UnityRaw)、Wwise 音频 (.bnk/.pck/.wem) 或 CRI USM 视频 (.usm)。");
             }
-            return new DiscoveryReport(fullPath, false, isNet, driveWarn, bundles, looseAudio, catalogPaths, zipCatalogs, warnings);
+            return new DiscoveryReport(fullPath, false, isNet, driveWarn, bundles, looseAudio, catalogPaths, zipCatalogs, warnings, looseVideo);
         }
 
         if (!Directory.Exists(fullPath))
@@ -147,7 +154,7 @@ public static class BundleScanner
         foreach (string file in Directory.EnumerateFiles(fullPath, "*", enumOpts))
         {
             ct.ThrowIfCancellationRequested();
-            InspectDiskFile(file, fullPath, bundles, looseAudio, catalogPaths, warnings);
+            InspectDiskFile(file, fullPath, bundles, looseAudio, looseVideo, catalogPaths, warnings);
             visited++;
             if (onFileVisited is not null)
             {
@@ -161,7 +168,7 @@ public static class BundleScanner
             }
         }
 
-        return new DiscoveryReport(fullPath, false, isNet, driveWarn, bundles, looseAudio, catalogPaths, zipCatalogs, warnings);
+        return new DiscoveryReport(fullPath, false, isNet, driveWarn, bundles, looseAudio, catalogPaths, zipCatalogs, warnings, looseVideo);
     }
 
     private static void InspectDiskFile(
@@ -169,6 +176,7 @@ public static class BundleScanner
         string rootDir,
         List<DiscoveredBundleCandidate> bundles,
         List<LooseAudioEntry> looseAudio,
+        List<LooseVideoEntry> looseVideo,
         List<string> catalogPaths,
         List<string> warnings,
         bool singleFileMode = false)
@@ -196,6 +204,23 @@ public static class BundleScanner
             catch (Exception ex)
             {
                 warnings.Add($"Skip audio {rel}: {ex.Message}");
+            }
+            return;
+        }
+
+        if (LooseVideoExtensions.Contains(ext))
+        {
+            try
+            {
+                var fi = new FileInfo(file);
+                if (fi.Length >= 32)
+                {
+                    looseVideo.Add(new LooseVideoEntry(file, rel, name, ext.ToLowerInvariant(), fi.Length));
+                }
+            }
+            catch (Exception ex)
+            {
+                warnings.Add($"Skip video {rel}: {ex.Message}");
             }
             return;
         }
@@ -241,6 +266,7 @@ public static class BundleScanner
         string zipPath,
         List<DiscoveredBundleCandidate> bundles,
         List<LooseAudioEntry> looseAudio,
+        List<LooseVideoEntry> looseVideo,
         List<(string, byte[])> zipCatalogs,
         List<string> warnings,
         CancellationToken ct,
@@ -283,6 +309,13 @@ public static class BundleScanner
             if (LooseAudioExtensions.Contains(ext))
             {
                 looseAudio.Add(new LooseAudioEntry(zipPath, rel, name, ext.ToLowerInvariant(), entry.Length));
+                continue;
+            }
+
+            if (LooseVideoExtensions.Contains(ext))
+            {
+                if (entry.Length >= 32)
+                    looseVideo.Add(new LooseVideoEntry(zipPath, rel, name, ext.ToLowerInvariant(), entry.Length));
                 continue;
             }
 

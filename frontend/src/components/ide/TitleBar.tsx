@@ -35,6 +35,7 @@ export function IdeTitleBar({ panels, onFocusOrOpenPanel, onApplyLayoutPreset }:
     scanning,
     unpacking,
     decodingAudio,
+    decodingVideo,
     env,
     autoScanOnSelect,
     windowMaximized,
@@ -61,7 +62,7 @@ export function IdeTitleBar({ panels, onFocusOrOpenPanel, onApplyLayoutPreset }:
     enterWorkbench,
   } = useUnpackerStore();
 
-  const isBusy = scanning || unpacking || decodingAudio;
+  const isBusy = scanning || unpacking || decodingAudio || decodingVideo;
 
   const titleLabel = (() => {
     if (viewMode === 'welcome') return 'Unity Bundle Unpacker';
@@ -190,7 +191,7 @@ export function IdeTitleBar({ panels, onFocusOrOpenPanel, onApplyLayoutPreset }:
                   onSelect={() => pickSingleFileAndOpen({ autoScan: autoScanOnSelect, enterWorkbench: true })}
                   disabled={isBusy}
                 >
-                  <span>打开单个 Bundle / 音频文件...</span>
+                  <span>打开单个 Bundle / 音频 / USM 文件...</span>
                   <span className="text-[11px] opacity-60">Ctrl+Shift+O</span>
                 </Menubar.Item>
                 <Menubar.Item
@@ -252,10 +253,10 @@ export function IdeTitleBar({ panels, onFocusOrOpenPanel, onApplyLayoutPreset }:
                   }}
                   disabled={isBusy || !inputPath.trim() || !outputDir.trim() || !env?.readyToUnpack}
                 >
-                  <span>执行全量解包 + 音频解码</span>
+                  <span>执行全量解包 + 音频 / 视频转码</span>
                   <span className="text-[11px] opacity-60">F6</span>
                 </Menubar.Item>
-                <Menubar.Item className={itemCls} onSelect={cancelUnpack} disabled={!(unpacking || decodingAudio)}>
+                <Menubar.Item className={itemCls} onSelect={cancelUnpack} disabled={!(unpacking || decodingAudio || decodingVideo)}>
                   <span>停止当前任务</span>
                 </Menubar.Item>
               </Menubar.Content>
@@ -316,7 +317,7 @@ export function IdeTitleBar({ panels, onFocusOrOpenPanel, onApplyLayoutPreset }:
             <Menubar.Portal>
               <Menubar.Content className={contentCls} align="start" sideOffset={2}>
                 <Menubar.Item className={itemCls} onSelect={() => refreshEnv()}>
-                  <span>重新检测系统 Python / vgmstream</span>
+                  <span>重新检测 Python / vgmstream / FFmpeg</span>
                 </Menubar.Item>
                 <Menubar.Item
                   className={itemCls}

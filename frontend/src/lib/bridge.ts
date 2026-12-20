@@ -1,6 +1,6 @@
 export interface RecentInputEntry {
   path: string;
-  kind: 'folder' | 'bundle' | 'zip' | 'audio' | 'workspace' | string;
+  kind: 'folder' | 'bundle' | 'zip' | 'audio' | 'video' | 'workspace' | string;
   lastOpenedUtc: string;
   bundleCount?: number | null;
   outputDir?: string | null;
@@ -22,6 +22,10 @@ export interface WorkspaceUnpackConfig {
   ignoreAudioLoops: boolean;
   stageLocallyIfNetworkDrive: boolean;
   includeLooseAudio: boolean;
+  decodeUsmVideo: boolean;
+  usmOutputFormat: 'auto' | 'mp4' | 'webm' | string;
+  includeLooseVideo: boolean;
+  usmDecryptKey: string | null;
   autoResolveSingleBundleDeps: boolean;
   decryptPluginPath: string | null;
 }
@@ -100,13 +104,17 @@ export interface AboutInfo {
   releasesUrl: string;
   license: string;
   thirdPartyNotices: string;
+  ffmpegReady?: boolean;
+  ffmpegVersion?: string | null;
+  ffmpegPath?: string | null;
+  ffprobeReady?: boolean;
 }
 
 export interface PathInspectResult {
   exists: boolean;
   isDirectory: boolean;
   isFile: boolean;
-  kind: 'folder' | 'bundle' | 'zip' | 'audio' | 'workspace' | 'unknown';
+  kind: 'folder' | 'bundle' | 'zip' | 'audio' | 'video' | 'workspace' | 'unknown';
   name: string;
   parentDir: string | null;
   sizeBytes: number;
@@ -129,6 +137,7 @@ export interface AppSettings {
   theme: 'auto' | 'dark' | 'light';
   customPythonPath: string | null;
   useSystemPythonDirectly: boolean;
+  customFfmpegPath: string | null;
   pipMirror: string;
   maxWorkers: number;
   pngCompressionLevel: number;
@@ -137,6 +146,10 @@ export interface AppSettings {
   ignoreAudioLoops: boolean;
   stageLocallyIfNetworkDrive: boolean;
   includeLooseAudio: boolean;
+  decodeUsmVideo: boolean;
+  usmOutputFormat: 'auto' | 'mp4' | 'webm';
+  includeLooseVideo: boolean;
+  usmDecryptKey: string | null;
   autoResolveSingleBundleDeps: boolean;
   lastWorkspaceDir: string | null;
   lastInputPath: string | null;
@@ -181,6 +194,14 @@ export interface LooseAudioEntry {
   fileSize: number;
 }
 
+export interface LooseVideoEntry {
+  sourcePath: string;
+  relativePath: string;
+  fileName: string;
+  extension: string;
+  fileSize: number;
+}
+
 export interface ScanResult {
   inputPath: string;
   isZipInput: boolean;
@@ -195,9 +216,11 @@ export interface ScanResult {
   chainedBundleCount: number;
   missingExternalCabCount: number;
   looseAudioCount: number;
+  looseVideoCount?: number;
   scanElapsedSeconds: number;
   bundles: BundleFileEntry[];
   looseAudioFiles: LooseAudioEntry[];
+  looseVideoFiles?: LooseVideoEntry[];
   catalogPaths: string[];
   warnings: string[];
 }
@@ -225,6 +248,47 @@ export interface AudioDecodeResult {
   failed: number;
   outputFolder: string;
   tracks: AudioTrackManifestEntry[];
+}
+
+export interface UsmProbeInfo {
+  valid: boolean;
+  error: string | null;
+  codedWidth: number;
+  codedHeight: number;
+  displayWidth: number;
+  displayHeight: number;
+  frameRate: number;
+  totalFrames: number;
+  durationSeconds: number;
+  videoCodec: string;
+  hasAlpha: boolean;
+  audioStreamCount: number;
+  audioCodec: string | null;
+  isEncrypted: boolean;
+  fileSize: number;
+}
+
+export interface VideoTranscodeManifestEntry {
+  sourceUsmFile: string;
+  outputRelativePath: string;
+  format: string;
+  outputBytes: number;
+  success: boolean;
+  width: number;
+  height: number;
+  frameRate: number;
+  hasAlpha: boolean;
+  hasAudio: boolean;
+  error: string | null;
+}
+
+export interface VideoDecodeResult {
+  cancelled: boolean;
+  elapsedSeconds: number;
+  decodedOk: number;
+  failed: number;
+  outputFolder: string;
+  tracks: VideoTranscodeManifestEntry[];
 }
 
 export interface UnpackError {
@@ -269,6 +333,9 @@ export interface UnpackSummary {
   missingExternalCabCount?: number;
   missingCabSummary?: string[] | null;
   exportTypesUsed?: string[] | null;
+  videosDecoded?: number;
+  videosFailed?: number;
+  videoTracks?: VideoTranscodeManifestEntry[] | null;
 }
 
 export interface PythonCandidate {
@@ -298,6 +365,13 @@ export interface EnvStatus {
   statusMessage: string;
   bundledPythonReady?: boolean;
   bundledPythonPath?: string | null;
+  ffmpegReady?: boolean;
+  ffmpegPath?: string | null;
+  ffmpegVersion?: string | null;
+  ffprobeReady?: boolean;
+  ffprobePath?: string | null;
+  ffmpegHasLibx264?: boolean;
+  ffmpegHasLibvpxVp9?: boolean;
 }
 
 export interface DecryptPluginInfo {

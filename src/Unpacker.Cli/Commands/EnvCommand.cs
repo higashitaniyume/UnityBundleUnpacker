@@ -10,23 +10,26 @@ internal static class EnvCommand
     public static Command Build(IPythonEnvironmentService envService)
     {
         var pythonOpt = new Option<string?>("--python", "-p") { Description = "指定自定义 python.exe 路径进行检测" };
+        var ffmpegOpt = new Option<string?>("--ffmpeg") { Description = "指定自定义 ffmpeg.exe 路径进行检测" };
         var useSysOpt = new Option<bool>("--use-system-python") { Description = "优先直接使用系统 Python 而非应用私有 venv" };
         var jsonOpt = new Option<bool>("--json") { Description = "以 JSON 格式输出结果" };
 
-        var cmd = new Command("env", "检测系统 Python、应用私有 venv、UnityPy、Pillow 与 vgmstream 运行环境状态");
+        var cmd = new Command("env", "检测系统 Python、应用私有 venv、UnityPy、Pillow、vgmstream 与 FFmpeg/FFprobe 运行环境状态");
         cmd.Add(pythonOpt);
+        cmd.Add(ffmpegOpt);
         cmd.Add(useSysOpt);
         cmd.Add(jsonOpt);
 
         cmd.SetAction(async (parseResult, ct) =>
         {
             string? py = parseResult.GetValue(pythonOpt);
+            string? ffmpeg = parseResult.GetValue(ffmpegOpt);
             bool useSys = parseResult.GetValue(useSysOpt);
             bool asJson = parseResult.GetValue(jsonOpt);
 
             var status = asJson
-                ? await envService.InspectAsync(py, useSys, ct)
-                : await AnsiConsole.Status().StartAsync("正在检测系统 Python 与组件状态...", _ => envService.InspectAsync(py, useSys, ct));
+                ? await envService.InspectAsync(py, useSys, ct, ffmpeg)
+                : await AnsiConsole.Status().StartAsync("正在检测系统 Python 与组件状态...", _ => envService.InspectAsync(py, useSys, ct, ffmpeg));
 
             if (asJson)
             {
@@ -49,6 +52,12 @@ internal static class EnvCommand
             table.AddRow("活动解释器", status.ActivePythonPath is not null ? "[green]就绪[/]" : "[red]未就绪[/]",
                 Markup.Escape(status.ActivePythonPath is not null ? $"{status.ActivePythonPath} (UnityPy {status.UnityPyVersion})" : "-"));
             table.AddRow("vgmstream", status.VgmstreamReady ? "[green]就绪[/]" : "[yellow]未找到[/]", Markup.Escape(status.VgmstreamPath ?? "-"));
+            string ffmpegCodecs = status.FfmpegReady
+                ? $" ({(status.FfmpegHasLibx264 ? "libx264" : "无x264")}/{(status.FfmpegHasLibvpxVp9 ? "libvpx-vp9" : "无vp9")})"
+                : "";
+            table.AddRow("FFmpeg", status.FfmpegReady ? "[green]就绪[/]" : "[yellow]未找到[/]",
+                Markup.Escape(status.FfmpegReady ? $"{status.FfmpegVersion ?? "detected"}{ffmpegCodecs} - {status.FfmpegPath}" : "未检测到（可选，用于 CRI USM 转码 MP4/WebM）"));
+            table.AddRow("FFprobe", status.FfprobeReady ? "[green]就绪[/]" : "[dim]未找到[/]", Markup.Escape(status.FfprobePath ?? "-"));
             table.AddRow("Worker 脚本", status.WorkerScriptPath is not null ? "[green]就绪[/]" : "[red]缺失[/]", Markup.Escape(status.WorkerScriptPath ?? "-"));
 
             AnsiConsole.Write(table);

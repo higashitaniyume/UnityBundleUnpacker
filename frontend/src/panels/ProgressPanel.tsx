@@ -20,6 +20,7 @@ const UNPACK_STEPS = [
   { key: 'index', label: '依赖索引' },
   { key: 'unpack', label: '资源解包' },
   { key: 'audio', label: 'Wwise 解码' },
+  { key: 'video', label: 'USM 转码' },
 ] as const;
 
 const SCAN_STEPS = [
@@ -28,6 +29,7 @@ const SCAN_STEPS = [
 ] as const;
 
 const AUDIO_STEPS = [{ key: 'audio', label: '解析 BNK / vgmstream 解码 WAV' }] as const;
+const VIDEO_STEPS = [{ key: 'video', label: '解复用 CRID / FFmpeg 转码 MP4 & WebM' }] as const;
 
 function formatDuration(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return '00:00';
@@ -51,6 +53,8 @@ function getPhaseLabel(phase: string): string {
       return '批量解包';
     case 'audio':
       return 'Wwise 解码';
+    case 'video':
+      return 'USM 转码';
     case 'cancelled':
       return '正在停止';
     case 'done':
@@ -65,12 +69,13 @@ export function ProgressPanel() {
     scanning,
     unpacking,
     decodingAudio,
+    decodingVideo,
     progress,
     summary,
     cancelUnpack,
   } = useUnpackerStore();
 
-  const isBusy = scanning || unpacking || decodingAudio;
+  const isBusy = scanning || unpacking || decodingAudio || decodingVideo;
 
   if (!isBusy) {
     if (!summary) {
@@ -99,6 +104,7 @@ export function ProgressPanel() {
             <span className="ide-mono text-muted-foreground">
               耗时 {summary.elapsedSeconds.toFixed(2)}s · Bundle {summary.bundlesProcessed}/{summary.bundlesTotal} · 链式 {summary.chainedBundlesResolved} · 导出 {exportedTotal.toLocaleString()} 文件
               {summary.audioTracksDecoded > 0 ? ` · Wwise WAV ${summary.audioTracksDecoded}` : ''}
+              {(summary.videosDecoded ?? 0) > 0 ? ` · USM 视频 ${summary.videosDecoded}` : ''}
               {summary.errorCount > 0 ? ` · 错误 ${summary.errorCount}` : ''}
             </span>
           </div>
@@ -133,7 +139,7 @@ export function ProgressPanel() {
     );
   }
 
-  const phase = progress?.phase ?? (scanning ? 'discover' : decodingAudio ? 'audio' : 'unpack');
+  const phase = progress?.phase ?? (scanning ? 'discover' : decodingAudio ? 'audio' : decodingVideo ? 'video' : 'unpack');
   const completed = progress?.completed ?? 0;
   const total = progress?.total ?? 0;
   const processedBytes = progress?.processedBytes ?? 0;
@@ -146,7 +152,13 @@ export function ProgressPanel() {
   const currentItem = progress?.currentItem ?? null;
   const message =
     progress?.message ??
-    (scanning ? '正在扫描输入路径...' : decodingAudio ? '正在解码 Wwise 音频...' : '正在解包资源...');
+    (scanning
+      ? '正在扫描输入路径...'
+      : decodingAudio
+        ? '正在解码 Wwise 音频...'
+        : decodingVideo
+          ? '正在转码 CRI USM 视频...'
+          : '正在解包资源...');
   const detail = progress?.detail ?? null;
 
   const hasBytesRatio = totalBytes > 0 && processedBytes > 0;
@@ -169,7 +181,7 @@ export function ProgressPanel() {
     }
   }
 
-  const steps = decodingAudio ? AUDIO_STEPS : scanning ? SCAN_STEPS : UNPACK_STEPS;
+  const steps = decodingAudio ? AUDIO_STEPS : decodingVideo ? VIDEO_STEPS : scanning ? SCAN_STEPS : UNPACK_STEPS;
   const activeStepIdx = Math.max(
     0,
     steps.findIndex((s) => s.key === phase)
@@ -247,7 +259,7 @@ export function ProgressPanel() {
             </span>
           )}
 
-          {(unpacking || decodingAudio) && (
+          {(unpacking || decodingAudio || decodingVideo) && (
             <button
               type="button"
               onClick={cancelUnpack}

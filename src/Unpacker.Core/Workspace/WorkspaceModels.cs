@@ -14,6 +14,10 @@ public sealed class WorkspaceUnpackConfig
     public bool IgnoreAudioLoops { get; set; } = true;
     public bool StageLocallyIfNetworkDrive { get; set; } = true;
     public bool IncludeLooseAudio { get; set; } = true;
+    public bool DecodeUsmVideo { get; set; } = true;
+    public string UsmOutputFormat { get; set; } = "auto";
+    public bool IncludeLooseVideo { get; set; } = true;
+    public string? UsmDecryptKey { get; set; }
     public bool AutoResolveSingleBundleDeps { get; set; } = true;
     public string? DecryptPluginPath { get; set; }
 }

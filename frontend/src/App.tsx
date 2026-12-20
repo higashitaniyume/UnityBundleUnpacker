@@ -272,6 +272,7 @@ export function App() {
     scanning,
     unpacking,
     decodingAudio,
+    decodingVideo,
     env,
     autoScanOnSelect,
     pickFolderAndOpen,
@@ -409,7 +410,7 @@ export function App() {
         setPeekingPanelId(null);
         return;
       }
-      const busy = scanning || unpacking || decodingAudio;
+      const busy = scanning || unpacking || decodingAudio || decodingVideo;
       if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 's') {
         e.preventDefault();
         if (viewMode === 'workbench') {
@@ -457,6 +458,7 @@ export function App() {
     scanning,
     unpacking,
     decodingAudio,
+    decodingVideo,
     setNewWorkspaceDialogOpen,
     openWorkspaceDialog,
     saveActiveWorkspaceNow,

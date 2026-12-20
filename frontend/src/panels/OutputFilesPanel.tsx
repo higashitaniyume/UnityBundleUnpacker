@@ -46,7 +46,7 @@ import {
   flattenVisibleTree,
   folderContainsPath,
 } from '@/lib/fileTree';
-import { formatBytes, isWwiseAudioExt, joinWindowsPath, splitFileName } from '@/lib/utils';
+import { formatBytes, isCriUsmExt, isWwiseAudioExt, joinWindowsPath, splitFileName } from '@/lib/utils';
 import { useUnpackerStore } from '@/store/useUnpackerStore';
 
 export function OutputFilesPanel() {
@@ -63,6 +63,7 @@ export function OutputFilesPanel() {
     scanning,
     unpacking,
     decodingAudio,
+    decodingVideo,
     env,
     setBrowserDir,
     setBrowserCategory,
@@ -73,10 +74,12 @@ export function OutputFilesPanel() {
     clearOutputBundleScope,
     refreshBrowser,
     decodeAudioFiles,
+    decodeUsmFiles,
   } = useUnpackerStore();
 
-  const isBusy = scanning || unpacking || decodingAudio;
+  const isBusy = scanning || unpacking || decodingAudio || decodingVideo;
   const canDecodeWwise = !isBusy && Boolean(env?.vgmstreamReady) && Boolean(browserDir);
+  const canDecodeUsm = !isBusy && Boolean(env?.ffmpegReady) && Boolean(browserDir);
 
   function copyVal(label: string, val: string) {
     navigator.clipboard?.writeText(val).then(() => toast.success(`已复制${label}`));
@@ -210,6 +213,9 @@ export function OutputFilesPanel() {
   function iconFor(kind: string, ext: string) {
     if (isWwiseAudioExt(ext)) {
       return <AudioLines className="h-3.5 w-3.5 shrink-0 text-violet-400" aria-hidden="true" />;
+    }
+    if (isCriUsmExt(ext)) {
+      return <Film className="h-3.5 w-3.5 shrink-0 text-fuchsia-400" aria-hidden="true" />;
     }
     switch (kind) {
       case 'image':
@@ -371,6 +377,9 @@ export function OutputFilesPanel() {
                 const folderWwise = displayedFiles
                   .filter((f) => isWwiseAudioExt(f.extension) && folderContainsPath(row.path, f.relativePath))
                   .map((f) => f.relativePath);
+                const folderUsm = displayedFiles
+                  .filter((f) => isCriUsmExt(f.extension) && folderContainsPath(row.path, f.relativePath))
+                  .map((f) => f.relativePath);
                 const fullFolderPath = browserDir ? joinWindowsPath(browserDir, row.path) : row.path;
                 return (
                   <ContextMenu key={`od:${row.path}`}>
@@ -440,6 +449,47 @@ export function OutputFilesPanel() {
                           <ContextMenuSeparator />
                         </>
                       )}
+                      {folderUsm.length > 0 && (
+                        <>
+                          <ContextMenuItem
+                            disabled={!canDecodeUsm}
+                            onSelect={() =>
+                              decodeUsmFiles(folderUsm, {
+                                format: 'mp4',
+                                label: `${row.name} (${folderUsm.length} 个 USM)`,
+                              })
+                            }
+                          >
+                            <Film className="h-3.5 w-3.5 text-fuchsia-400" />
+                            <span>一键转码本目录 USM ({folderUsm.length}) → MP4</span>
+                          </ContextMenuItem>
+                          <ContextMenuItem
+                            disabled={!canDecodeUsm}
+                            onSelect={() =>
+                              decodeUsmFiles(folderUsm, {
+                                format: 'webm',
+                                label: `${row.name} (${folderUsm.length} 个 USM)`,
+                              })
+                            }
+                          >
+                            <Film className="h-3.5 w-3.5 text-violet-400" />
+                            <span>一键转码本目录 USM ({folderUsm.length}) → 透明 WebM</span>
+                          </ContextMenuItem>
+                          <ContextMenuItem
+                            disabled={!canDecodeUsm}
+                            onSelect={() =>
+                              decodeUsmFiles(folderUsm, {
+                                format: 'auto',
+                                label: `${row.name} (${folderUsm.length} 个 USM)`,
+                              })
+                            }
+                          >
+                            <Film className="h-3.5 w-3.5 text-sky-400" />
+                            <span>智能转码本目录 USM ({folderUsm.length} · 自动透明)</span>
+                          </ContextMenuItem>
+                          <ContextMenuSeparator />
+                        </>
+                      )}
                       <ContextMenuItem onSelect={() => selectOutputFolder(row.path)}>
                         <LayoutGrid className="h-3.5 w-3.5" />
                         <span>在中间画布以缩略图浏览</span>
@@ -477,12 +527,22 @@ export function OutputFilesPanel() {
               const isBundleMatch = highlightedSet.has(normFileKey);
               const isFlashingFile = flashingPath === normFileKey;
               const isWwise = isWwiseAudioExt(f.extension);
+              const isUsm = isCriUsmExt(f.extension);
               const fullFilePath = browserDir ? joinWindowsPath(browserDir, f.relativePath) : f.relativePath;
               const parentDir = f.relativePath.includes('/') ? f.relativePath.slice(0, f.relativePath.lastIndexOf('/')) : '';
               const siblingWwise = isWwise
                 ? displayedFiles
                     .filter((x) => {
                       if (!isWwiseAudioExt(x.extension)) return false;
+                      const p = x.relativePath.includes('/') ? x.relativePath.slice(0, x.relativePath.lastIndexOf('/')) : '';
+                      return p === parentDir;
+                    })
+                    .map((x) => x.relativePath)
+                : [];
+              const siblingUsm = isUsm
+                ? displayedFiles
+                    .filter((x) => {
+                      if (!isCriUsmExt(x.extension)) return false;
                       const p = x.relativePath.includes('/') ? x.relativePath.slice(0, x.relativePath.lastIndexOf('/')) : '';
                       return p === parentDir;
                     })
@@ -555,6 +615,46 @@ export function OutputFilesPanel() {
                           >
                             <Music className="h-3.5 w-3.5 text-amber-400" />
                             <span>解码同目录全部 Wwise 音频 ({siblingWwise.length})</span>
+                          </ContextMenuItem>
+                        )}
+                        <ContextMenuSeparator />
+                      </>
+                    )}
+                    {isUsm && (
+                      <>
+                        <ContextMenuItem
+                          disabled={!canDecodeUsm}
+                          onSelect={() => decodeUsmFiles([f.relativePath], { format: 'mp4', label: f.name })}
+                        >
+                          <Film className="h-3.5 w-3.5 text-fuchsia-400" />
+                          <span>一键转码为 MP4 (→ VideoClip/Decoded)</span>
+                        </ContextMenuItem>
+                        <ContextMenuItem
+                          disabled={!canDecodeUsm}
+                          onSelect={() => decodeUsmFiles([f.relativePath], { format: 'webm', label: f.name })}
+                        >
+                          <Film className="h-3.5 w-3.5 text-violet-400" />
+                          <span>一键转码为透明 WebM</span>
+                        </ContextMenuItem>
+                        <ContextMenuItem
+                          disabled={!canDecodeUsm}
+                          onSelect={() => decodeUsmFiles([f.relativePath], { format: 'auto', label: f.name })}
+                        >
+                          <Film className="h-3.5 w-3.5 text-sky-400" />
+                          <span>智能转码 (自动识别透明通道)</span>
+                        </ContextMenuItem>
+                        {siblingUsm.length > 1 && (
+                          <ContextMenuItem
+                            disabled={!canDecodeUsm}
+                            onSelect={() =>
+                              decodeUsmFiles(siblingUsm, {
+                                format: 'mp4',
+                                label: `${parentDir || '当前目录'} (${siblingUsm.length} 个 USM)`,
+                              })
+                            }
+                          >
+                            <Film className="h-3.5 w-3.5 text-amber-400" />
+                            <span>批量转码同目录全部 USM ({siblingUsm.length}) → MP4</span>
                           </ContextMenuItem>
                         )}
                         <ContextMenuSeparator />

@@ -74,6 +74,80 @@ public sealed class PythonEnvironmentManager : IPythonEnvironmentService
         return FindOnPath("vgmstream-cli.exe");
     }
 
+    public string? FindFfmpegPath(string? customFfmpegPath = null)
+    {
+        if (!string.IsNullOrWhiteSpace(customFfmpegPath))
+        {
+            try
+            {
+                string cleaned = Path.GetFullPath(customFfmpegPath.Trim().Trim('"'));
+                if (File.Exists(cleaned)) return cleaned;
+                if (Directory.Exists(cleaned))
+                {
+                    string inDir = Path.Combine(cleaned, "ffmpeg.exe");
+                    if (File.Exists(inDir)) return inDir;
+                    string inBin = Path.Combine(cleaned, "bin", "ffmpeg.exe");
+                    if (File.Exists(inBin)) return inBin;
+                }
+            }
+            catch { }
+        }
+
+        string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string[] candidates =
+        [
+            Path.Combine(AppContext.BaseDirectory, "tools", "ffmpeg", "ffmpeg.exe"),
+            Path.Combine(AppContext.BaseDirectory, "tools", "ffmpeg", "bin", "ffmpeg.exe"),
+            Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "tools", "ffmpeg", "ffmpeg.exe")),
+            Path.Combine(AppDataRoot, "tools", "ffmpeg", "ffmpeg.exe"),
+            Path.Combine(AppDataRoot, "tools", "ffmpeg", "bin", "ffmpeg.exe"),
+            Path.Combine(userProfile, "Documents", "AstralPartyReplays", "tools", "ffmpeg", "ffmpeg.exe"),
+            Path.Combine(localAppData, "Microsoft", "WinGet", "Links", "ffmpeg.exe"),
+            @"C:\ProgramData\chocolatey\bin\ffmpeg.exe",
+            @"C:\ffmpeg\bin\ffmpeg.exe",
+            Path.Combine(userProfile, "scoop", "shims", "ffmpeg.exe"),
+        ];
+
+        string? found = candidates.FirstOrDefault(File.Exists);
+        if (found is not null) return found;
+
+        return FindOnPath("ffmpeg.exe");
+    }
+
+    public string? FindFfprobePath(string? ffmpegPath = null)
+    {
+        if (!string.IsNullOrWhiteSpace(ffmpegPath))
+        {
+            string? dir = Path.GetDirectoryName(ffmpegPath);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                string sibling = Path.Combine(dir, "ffprobe.exe");
+                if (File.Exists(sibling)) return sibling;
+            }
+        }
+
+        string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string[] candidates =
+        [
+            Path.Combine(AppContext.BaseDirectory, "tools", "ffmpeg", "ffprobe.exe"),
+            Path.Combine(AppContext.BaseDirectory, "tools", "ffmpeg", "bin", "ffprobe.exe"),
+            Path.Combine(AppDataRoot, "tools", "ffmpeg", "ffprobe.exe"),
+            Path.Combine(AppDataRoot, "tools", "ffmpeg", "bin", "ffprobe.exe"),
+            Path.Combine(userProfile, "Documents", "AstralPartyReplays", "tools", "ffmpeg", "ffprobe.exe"),
+            Path.Combine(localAppData, "Microsoft", "WinGet", "Links", "ffprobe.exe"),
+            @"C:\ProgramData\chocolatey\bin\ffprobe.exe",
+            @"C:\ffmpeg\bin\ffprobe.exe",
+            Path.Combine(userProfile, "scoop", "shims", "ffprobe.exe"),
+        ];
+
+        string? found = candidates.FirstOrDefault(File.Exists);
+        if (found is not null) return found;
+
+        return FindOnPath("ffprobe.exe");
+    }
+
     public List<DecryptPluginInfo> ListDecryptPlugins()
     {
         var dirs = new List<string>();
@@ -123,7 +197,11 @@ public sealed class PythonEnvironmentManager : IPythonEnvironmentService
         return result;
     }
 
-    public async Task<EnvStatus> InspectAsync(string? customPythonPath = null, bool useSystemDirectly = false, CancellationToken ct = default)
+    public async Task<EnvStatus> InspectAsync(
+        string? customPythonPath = null,
+        bool useSystemDirectly = false,
+        CancellationToken ct = default,
+        string? customFfmpegPath = null)
     {
         var rawCandidates = new List<(string Exe, string Source)>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -231,6 +309,11 @@ public sealed class PythonEnvironmentManager : IPythonEnvironmentService
 
         string? vgmPath = FindVgmstreamPath();
         string? workerPath = FindWorkerScriptPath();
+        string? ffmpegPath = FindFfmpegPath(customFfmpegPath);
+        string? ffprobePath = FindFfprobePath(ffmpegPath);
+        var (ffmpegOk, ffmpegVersion, hasX264, hasVp9) = ffmpegPath is not null
+            ? await ProbeFfmpegAsync(ffmpegPath, ct).ConfigureAwait(false)
+            : (false, (string?)null, false, false);
         bool ready = activePython is not null && workerPath is not null;
 
         string pyLabel = usingBundled
@@ -239,8 +322,15 @@ public sealed class PythonEnvironmentManager : IPythonEnvironmentService
                 ? $"Python ({Path.GetFileName(Path.GetDirectoryName(activePython))})"
                 : "Python";
 
+        var suiteParts = new List<string> { $"{pyLabel} / UnityPy {unityPyVer}" };
+        if (vgmPath is not null) suiteParts.Add("vgmstream");
+        if (ffmpegOk) suiteParts.Add($"FFmpeg {ffmpegVersion ?? "OK"}");
+        var missingParts = new List<string>();
+        if (vgmPath is null) missingParts.Add("vgmstream");
+        if (!ffmpegOk) missingParts.Add("FFmpeg");
+
         string msg = ready
-            ? $"环境就绪：{pyLabel} / UnityPy {unityPyVer}" + (vgmPath is not null ? " + vgmstream" : "（未找到 vgmstream，Wwise 音频解码不可用）")
+            ? $"环境就绪：{string.Join(" + ", suiteParts)}" + (missingParts.Count > 0 ? $"（可选套件未检测到：{string.Join(" / ", missingParts)}）" : "")
             : selectedSystem is null
                 ? "未检测到内置或系统 Python 3.10+ (64位)，请先安装 Python 后重新检测。"
                 : "已检测到系统 Python，但尚未安装 UnityPy / Pillow，请点击「一键初始化环境」。";
@@ -261,7 +351,14 @@ public sealed class PythonEnvironmentManager : IPythonEnvironmentService
             ReadyToUnpack: ready,
             StatusMessage: msg,
             BundledPythonReady: bundledReady,
-            BundledPythonPath: File.Exists(BundledPythonPath) ? BundledPythonPath : null
+            BundledPythonPath: File.Exists(BundledPythonPath) ? BundledPythonPath : null,
+            FfmpegReady: ffmpegOk,
+            FfmpegPath: ffmpegOk ? ffmpegPath : null,
+            FfmpegVersion: ffmpegVersion,
+            FfprobeReady: ffprobePath is not null,
+            FfprobePath: ffprobePath,
+            FfmpegHasLibx264: hasX264,
+            FfmpegHasLibvpxVp9: hasVp9
         );
     }
 
@@ -337,6 +434,54 @@ public sealed class PythonEnvironmentManager : IPythonEnvironmentService
 
         Emit("私有 Python 环境初始化完成！");
         return (true, logSb.ToString());
+    }
+
+    private static async Task<(bool Ok, string? Version, bool HasLibx264, bool HasLibvpxVp9)> ProbeFfmpegAsync(
+        string ffmpegExe,
+        CancellationToken ct)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = ffmpegExe,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = Encoding.UTF8
+            };
+            psi.ArgumentList.Add("-version");
+
+            using var proc = Process.Start(psi);
+            if (proc is null) return (false, null, false, false);
+
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(5));
+            string stdout = await proc.StandardOutput.ReadToEndAsync(timeout.Token).ConfigureAwait(false);
+            await proc.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
+            if (proc.ExitCode != 0 || string.IsNullOrWhiteSpace(stdout))
+                return (false, null, false, false);
+
+            string firstLine = stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault()?.Trim() ?? "";
+            string? version = null;
+            const string marker = "ffmpeg version ";
+            int idx = firstLine.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+            if (idx >= 0)
+            {
+                string rest = firstLine[(idx + marker.Length)..].Trim();
+                int sp = rest.IndexOf(' ');
+                version = sp > 0 ? rest[..sp] : rest;
+            }
+
+            bool hasX264 = stdout.Contains("--enable-libx264", StringComparison.OrdinalIgnoreCase);
+            bool hasVp9 = stdout.Contains("--enable-libvpx", StringComparison.OrdinalIgnoreCase);
+            return (true, version, hasX264, hasVp9);
+        }
+        catch
+        {
+            return (false, null, false, false);
+        }
     }
 
     private static async Task<PythonCandidate?> ProbePythonAsync(string exePath, string source, CancellationToken ct)

@@ -23,6 +23,7 @@ public sealed class AppSettings
 {
     public string Theme { get; set; } = "auto";
     public string? CustomPythonPath { get; set; }
+    public string? CustomFfmpegPath { get; set; }
     public bool UseSystemPythonDirectly { get; set; }
     public string PipMirror { get; set; } = "tsinghua";
     public int MaxWorkers { get; set; } = Math.Clamp(Environment.ProcessorCount, 2, 12);
@@ -32,6 +33,10 @@ public sealed class AppSettings
     public bool IgnoreAudioLoops { get; set; } = true;
     public bool StageLocallyIfNetworkDrive { get; set; } = true;
     public bool IncludeLooseAudio { get; set; } = true;
+    public bool DecodeUsmVideo { get; set; } = true;
+    public string UsmOutputFormat { get; set; } = "auto";
+    public bool IncludeLooseVideo { get; set; } = true;
+    public string? UsmDecryptKey { get; set; }
     public bool AutoResolveSingleBundleDeps { get; set; } = true;
     public string? LastWorkspaceDir { get; set; }
     public string? LastInputPath { get; set; }

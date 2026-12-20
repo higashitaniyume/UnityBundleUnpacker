@@ -37,6 +37,14 @@ public sealed record LooseAudioEntry(
     long FileSize
 );
 
+public sealed record LooseVideoEntry(
+    string SourcePath,
+    string RelativePath,
+    string FileName,
+    string Extension,
+    long FileSize
+);
+
 public sealed record ScanResult(
     string InputPath,
     bool IsZipInput,
@@ -55,7 +63,9 @@ public sealed record ScanResult(
     List<BundleFileEntry> Bundles,
     List<LooseAudioEntry> LooseAudioFiles,
     List<string> CatalogPaths,
-    List<string> Warnings
+    List<string> Warnings,
+    int LooseVideoCount = 0,
+    List<LooseVideoEntry>? LooseVideoFiles = null
 );
 
 public sealed class UnpackOptions
@@ -83,6 +93,11 @@ public sealed class UnpackOptions
     public bool IgnoreAudioLoops { get; set; } = true;
     public bool StageLocallyIfNetworkDrive { get; set; } = true;
     public bool IncludeLooseAudio { get; set; } = true;
+    public bool DecodeUsmVideo { get; set; } = true;
+    public string UsmOutputFormat { get; set; } = "auto";
+    public bool IncludeLooseVideo { get; set; } = true;
+    public string? UsmDecryptKey { get; set; }
+    public string? CustomFfmpegPath { get; set; }
     public bool AutoResolveSingleBundleDeps { get; set; } = true;
     public string? CacheDir { get; set; }
     public string? DecryptPluginPath { get; set; }
@@ -135,6 +150,38 @@ public sealed record AudioTrackManifestEntry(
     string? Error
 );
 
+public sealed record UsmProbeInfo(
+    bool Valid,
+    string? Error,
+    int CodedWidth,
+    int CodedHeight,
+    int DisplayWidth,
+    int DisplayHeight,
+    double FrameRate,
+    int TotalFrames,
+    double DurationSeconds,
+    string VideoCodec,
+    bool HasAlpha,
+    int AudioStreamCount,
+    string? AudioCodec,
+    bool IsEncrypted,
+    long FileSize
+);
+
+public sealed record VideoTranscodeManifestEntry(
+    string SourceUsmFile,
+    string OutputRelativePath,
+    string Format,
+    long OutputBytes,
+    bool Success,
+    int Width,
+    int Height,
+    double FrameRate,
+    bool HasAlpha,
+    bool HasAudio,
+    string? Error
+);
+
 public sealed record UnpackSummary(
     string InputPath,
     string OutputDir,
@@ -154,7 +201,10 @@ public sealed record UnpackSummary(
     List<AudioTrackManifestEntry> AudioTracks,
     int MissingExternalCabCount = 0,
     List<string>? MissingCabSummary = null,
-    List<string>? ExportTypesUsed = null
+    List<string>? ExportTypesUsed = null,
+    int VideosDecoded = 0,
+    int VideosFailed = 0,
+    List<VideoTranscodeManifestEntry>? VideoTracks = null
 );
 
 public sealed record PythonCandidate(
@@ -183,7 +233,14 @@ public sealed record EnvStatus(
     bool ReadyToUnpack,
     string StatusMessage,
     bool BundledPythonReady = false,
-    string? BundledPythonPath = null
+    string? BundledPythonPath = null,
+    bool FfmpegReady = false,
+    string? FfmpegPath = null,
+    string? FfmpegVersion = null,
+    bool FfprobeReady = false,
+    string? FfprobePath = null,
+    bool FfmpegHasLibx264 = false,
+    bool FfmpegHasLibvpxVp9 = false
 );
 
 public sealed record DecryptPluginInfo(

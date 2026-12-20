@@ -18,8 +18,14 @@ public interface IPythonEnvironmentService
     string? FindWorkerScriptPath();
     string? FindRequirementsPath();
     string? FindVgmstreamPath();
+    string? FindFfmpegPath(string? customFfmpegPath = null);
+    string? FindFfprobePath(string? ffmpegPath = null);
     List<DecryptPluginInfo> ListDecryptPlugins();
-    Task<EnvStatus> InspectAsync(string? customPythonPath = null, bool useSystemDirectly = false, CancellationToken ct = default);
+    Task<EnvStatus> InspectAsync(
+        string? customPythonPath = null,
+        bool useSystemDirectly = false,
+        CancellationToken ct = default,
+        string? customFfmpegPath = null);
     Task<(bool Success, string Log)> SetupAppVenvAsync(
         string systemPythonPath,
         string mirrorKeyOrUrl = "tsinghua",
@@ -36,6 +42,24 @@ public interface IWwiseAudioService
         string outputRoot,
         string vgmstreamCliPath,
         bool ignoreLoops,
+        int maxConcurrency,
+        Action<UnpackProgressEvent>? onProgress,
+        CancellationToken ct,
+        Action<UnpackLogEvent>? onLog = null);
+}
+
+public interface IUsmVideoService
+{
+    UsmProbeInfo Inspect(string usmPath);
+
+    Task<List<VideoTranscodeManifestEntry>> DecodeAllAsync(
+        IReadOnlyList<string> usmPaths,
+        IReadOnlyList<LooseVideoEntry> looseVideoFiles,
+        string outputRoot,
+        string ffmpegPath,
+        string? vgmstreamCliPath,
+        string outputFormat,
+        ulong? decryptKey,
         int maxConcurrency,
         Action<UnpackProgressEvent>? onProgress,
         CancellationToken ct,

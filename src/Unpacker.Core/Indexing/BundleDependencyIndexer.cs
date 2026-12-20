@@ -323,7 +323,9 @@ public static class BundleDependencyIndexer
             Bundles: bundles,
             LooseAudioFiles: discovery.LooseAudioFiles,
             CatalogPaths: discovery.CatalogPaths,
-            Warnings: warnings
+            Warnings: warnings,
+            LooseVideoCount: discovery.LooseVideoFiles?.Count ?? 0,
+            LooseVideoFiles: discovery.LooseVideoFiles ?? []
         );
     }
 

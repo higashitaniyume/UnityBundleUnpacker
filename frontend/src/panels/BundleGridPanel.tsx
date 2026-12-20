@@ -57,6 +57,7 @@ export function BundleGridPanel() {
     scanning,
     unpacking,
     decodingAudio,
+    decodingVideo,
     env,
     outputDir,
     selectBundleFolder,
@@ -68,7 +69,7 @@ export function BundleGridPanel() {
     jumpToBundleOutputs,
   } = useUnpackerStore();
 
-  const isBusy = scanning || unpacking || decodingAudio;
+  const isBusy = scanning || unpacking || decodingAudio || decodingVideo;
   const partialFilter = isPartialExportFilter(settings.exportTypes);
   const filterSummary = formatExportFilterSummary(settings.exportTypes);
 
@@ -382,7 +383,7 @@ export function BundleGridPanel() {
           </div>
           <button
             type="button"
-            disabled={scanning || unpacking}
+            disabled={isBusy}
             onClick={() => openInputSource(inputMeta.parentDir!, { autoScan: true, enterWorkbench: true })}
             className="inline-flex min-h-[24px] shrink-0 items-center gap-1.5 rounded-xs border border-amber-500/45 bg-card px-2 text-[11px] font-medium text-foreground hover:bg-accent cursor-pointer disabled:opacity-40"
           >

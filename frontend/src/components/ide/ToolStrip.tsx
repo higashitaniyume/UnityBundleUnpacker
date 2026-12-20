@@ -23,6 +23,7 @@ export function ToolStrip({ onResetLayout }: ToolStripProps) {
     scanning,
     unpacking,
     decodingAudio,
+    decodingVideo,
     env,
     settings,
     autoScanOnSelect,
@@ -42,14 +43,25 @@ export function ToolStrip({ onResetLayout }: ToolStripProps) {
   } = useUnpackerStore();
 
   const filterPopoverId = useId();
-  const isBusy = scanning || unpacking || decodingAudio;
+  const isBusy = scanning || unpacking || decodingAudio || decodingVideo;
   const partialFilter = isPartialExportFilter(settings.exportTypes);
   const noExportTypes = settings.exportTypes.length === 0;
   const filterSummary = formatExportFilterSummary(settings.exportTypes);
   const isAudioOnlyInput =
     (scanResult !== null && scanResult.totalBundles === 0 && scanResult.looseAudioCount > 0) ||
     /\.(bnk|pck|wem)$/i.test(inputPath.trim());
-  const canRunUnpack = isAudioOnlyInput ? Boolean(env?.vgmstreamReady) : Boolean(env?.readyToUnpack);
+  const isVideoOnlyInput =
+    (scanResult !== null &&
+      scanResult.totalBundles === 0 &&
+      (scanResult.looseVideoCount ?? 0) > 0 &&
+      scanResult.looseAudioCount === 0) ||
+    /\.usm$/i.test(inputPath.trim());
+  const isDirectMediaOnly = isAudioOnlyInput || isVideoOnlyInput;
+  const canRunUnpack = isAudioOnlyInput
+    ? Boolean(env?.vgmstreamReady)
+    : isVideoOnlyInput
+      ? Boolean(env?.ffmpegReady)
+      : Boolean(env?.readyToUnpack);
 
   async function pickFolder() {
     await pickFolderAndOpen({ autoScan: autoScanOnSelect, enterWorkbench: true });
@@ -125,7 +137,7 @@ export function ToolStrip({ onResetLayout }: ToolStripProps) {
             </button>
           </TooltipTrigger>
           <TooltipContent>
-            {unpacking || decodingAudio
+            {unpacking || decodingAudio || decodingVideo
               ? '当前为临时会话：现在即可预约保存到工作区，任务结束后自动迁入全部输出与日志 (Ctrl+S)'
               : '当前为临时会话：一键将配置、日志与已解包输出保存到独立工作区 (Ctrl+S)'}
           </TooltipContent>
@@ -151,7 +163,7 @@ export function ToolStrip({ onResetLayout }: ToolStripProps) {
             <span className="ide-tool-label-hideable">单文件</span>
           </button>
         </TooltipTrigger>
-        <TooltipContent>打开单个 Bundle (__data / .bundle / .ab) 或 Wwise 音频 (Ctrl+Shift+O)</TooltipContent>
+        <TooltipContent>打开单个 Bundle (__data / .bundle / .ab)、Wwise 音频或 CRI USM 视频 (Ctrl+Shift+O)</TooltipContent>
       </Tooltip>
 
       <Tooltip>
@@ -282,20 +294,20 @@ export function ToolStrip({ onResetLayout }: ToolStripProps) {
         <span>扫描</span>
       </button>
 
-      {!(unpacking || decodingAudio) ? (
+      {!(unpacking || decodingAudio || decodingVideo) ? (
         <button
           type="button"
           className="inline-flex h-6 items-center gap-1 rounded-xs bg-primary px-2.5 text-[12px] font-medium text-primary-foreground hover:opacity-90 disabled:opacity-40 disabled:pointer-events-none cursor-pointer shrink-0"
           onClick={() => runUnpack(null)}
-          disabled={isBusy || !inputPath.trim() || !outputDir.trim() || !canRunUnpack || (!isAudioOnlyInput && noExportTypes)}
+          disabled={isBusy || !inputPath.trim() || !outputDir.trim() || !canRunUnpack || (!isDirectMediaOnly && noExportTypes)}
           title={
-            partialFilter && !isAudioOnlyInput
+            partialFilter && !isDirectMediaOnly
               ? `按当前筛选 [${settings.exportTypes.join(', ')}] 执行全量解包`
               : undefined
           }
         >
           <Play className="h-3 w-3 fill-current" />
-          <span>{isAudioOnlyInput ? '转码' : partialFilter ? '筛选解包' : '解包'}</span>
+          <span>{isDirectMediaOnly ? '转码' : partialFilter ? '筛选解包' : '解包'}</span>
         </button>
       ) : (
         <button

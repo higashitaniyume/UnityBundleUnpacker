@@ -56,7 +56,8 @@ public sealed record WorkerJobResult(
     bool WorkerCrashed,
     List<string>? ExportedFiles = null,
     List<string>? OutputDirs = null,
-    bool ExportedFilesTruncated = false
+    bool ExportedFilesTruncated = false,
+    List<string>? ExtractedUsms = null
 );
 
 /// <summary>
@@ -372,7 +373,10 @@ public sealed class PythonWorkerPool : IAsyncDisposable
                     OutputDirs: root.TryGetProperty("outputDirs", out var odEl)
                         ? (JsonSerializer.Deserialize<List<string>>(odEl.GetRawText(), JsonOpts) ?? [])
                         : [],
-                    ExportedFilesTruncated: root.TryGetProperty("exportedFilesTruncated", out var trEl) && trEl.ValueKind == JsonValueKind.True
+                    ExportedFilesTruncated: root.TryGetProperty("exportedFilesTruncated", out var trEl) && trEl.ValueKind == JsonValueKind.True,
+                    ExtractedUsms: root.TryGetProperty("extractedUsms", out var euEl)
+                        ? (JsonSerializer.Deserialize<List<string>>(euEl.GetRawText(), JsonOpts) ?? [])
+                        : []
                 );
             }
         }

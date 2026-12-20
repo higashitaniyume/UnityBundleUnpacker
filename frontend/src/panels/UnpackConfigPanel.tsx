@@ -11,13 +11,16 @@ export function UnpackConfigPanel() {
     decryptPluginPath,
     scanning,
     unpacking,
+    decodingAudio,
+    decodingVideo,
+    env,
     patchSettings,
     toggleExportType,
     setExportTypes,
     setDecryptPluginPath,
   } = useUnpackerStore();
 
-  const disabled = scanning || unpacking;
+  const disabled = scanning || unpacking || decodingAudio || decodingVideo;
 
   return (
     <div className="h-full scroller-y bg-card text-foreground divide-y divide-border text-[12px]">
@@ -82,6 +85,71 @@ export function UnpackConfigPanel() {
             disabled={disabled}
           />
         </PropRow>
+      </PropSection>
+
+      <PropSection title="CRI USM 视频管线">
+        <PropRow label="自动转码 USM → VideoClip/Decoded">
+          <input
+            type="checkbox"
+            checked={settings.decodeUsmVideo}
+            onChange={(e) => patchSettings({ decodeUsmVideo: e.target.checked })}
+            disabled={disabled}
+          />
+        </PropRow>
+        <div className="border-t border-border/50 px-2.5 py-2 space-y-2">
+          <fieldset disabled={disabled || !settings.decodeUsmVideo} className="space-y-1.5 border-0 p-0 m-0 min-w-0">
+            <legend className="text-[11px] text-muted-foreground mb-1">导出视频格式</legend>
+            {(
+              [
+                { value: 'auto', label: '自动（透明双流→WebM / 普通→MP4）' },
+                { value: 'mp4', label: '统一导出 MP4（H.264 通用播放）' },
+                { value: 'webm', label: '强制透明 WebM（VP9 yuva420p）' },
+              ] as const
+            ).map((opt) => (
+              <label key={opt.value} className="flex items-center gap-2 text-[11.5px] cursor-pointer select-none min-w-0">
+                <input
+                  type="radio"
+                  name="cfg-usm-format"
+                  value={opt.value}
+                  checked={settings.usmOutputFormat === opt.value}
+                  onChange={() => patchSettings({ usmOutputFormat: opt.value })}
+                />
+                <span className="min-w-0 flex-1 leading-snug">{opt.label}</span>
+              </label>
+            ))}
+          </fieldset>
+        </div>
+        <PropRow label="同时转码源目录中的独立 .usm 文件">
+          <input
+            type="checkbox"
+            checked={settings.includeLooseVideo}
+            onChange={(e) => patchSettings({ includeLooseVideo: e.target.checked })}
+            disabled={disabled}
+          />
+        </PropRow>
+        <div className="border-t border-border/50 px-2.5 py-2 space-y-1">
+          <label htmlFor="cfg-usm-key" className="block text-[11px] text-muted-foreground">
+            64 位 CRI 解密密钥（未加密 USM 留空）
+          </label>
+          <input
+            id="cfg-usm-key"
+            type="text"
+            autoCorrect="off"
+            autoCapitalize="none"
+            spellCheck={false}
+            aria-describedby="cfg-usm-key-hint"
+            className="h-6.5 w-full rounded-xs border border-border bg-muted px-1.5 ide-mono text-[11px] text-foreground"
+            value={settings.usmDecryptKey ?? ''}
+            onChange={(e) => patchSettings({ usmDecryptKey: e.target.value.trim() || null })}
+            placeholder="例如 0x0011223344556677"
+            disabled={disabled || !settings.decodeUsmVideo}
+          />
+          <p id="cfg-usm-key-hint" className="text-[10.5px] text-muted-foreground leading-snug">
+            {env?.ffmpegReady
+              ? `FFmpeg 已就绪 (${env.ffmpegVersion ?? 'OK'})，支持自动检测 @SFV + @ALP 双流透明视频。`
+              : '提示：尚未检测到 FFmpeg，解包仍会提取原始 .usm 至 VideoClip/CRI_USM/。'}
+          </p>
+        </div>
       </PropSection>
 
       <PropSection title="并发与输出策略">

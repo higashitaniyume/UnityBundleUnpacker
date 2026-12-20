@@ -11,6 +11,7 @@ using UnityBundleUnpacker.Core.Abstractions;
 using UnityBundleUnpacker.Core.Browsing;
 using UnityBundleUnpacker.Core.Models;
 using UnityBundleUnpacker.Core.Settings;
+using UnityBundleUnpacker.Core.Video;
 using UnityBundleUnpacker.Core.Workspace;
 
 namespace UnityBundleUnpacker.App.Services;
@@ -30,6 +31,7 @@ public sealed class WebViewRpcDispatcher
     private readonly IBundleIndexingService _indexer;
     private readonly IUnpackOrchestrator _orchestrator;
     private readonly IWwiseAudioService _audioService;
+    private readonly IUsmVideoService _videoService;
     private readonly IAssetBrowserService _browser;
     private readonly ISettingsStore _settingsStore;
     private readonly IWorkspaceService _workspaceService;
@@ -58,6 +60,7 @@ public sealed class WebViewRpcDispatcher
         IBundleIndexingService indexer,
         IUnpackOrchestrator orchestrator,
         IWwiseAudioService audioService,
+        IUsmVideoService videoService,
         IAssetBrowserService browser,
         ISettingsStore settingsStore,
         IWorkspaceService workspaceService,
@@ -70,6 +73,7 @@ public sealed class WebViewRpcDispatcher
         _indexer = indexer;
         _orchestrator = orchestrator;
         _audioService = audioService;
+        _videoService = videoService;
         _browser = browser;
         _settingsStore = settingsStore;
         _workspaceService = workspaceService;
@@ -137,7 +141,11 @@ public sealed class WebViewRpcDispatcher
                 "window.setTheme" => SetWindowTheme(owner, param),
                 "settings.get" => _settingsStore.Load(),
                 "settings.save" => SaveSettings(param),
-                "env.inspect" => await _envService.InspectAsync(GetString(param, "customPythonPath"), GetBool(param, "useSystemDirectly")),
+                "env.inspect" => await _envService.InspectAsync(
+                    GetString(param, "customPythonPath"),
+                    GetBool(param, "useSystemDirectly"),
+                    CancellationToken.None,
+                    GetString(param, "customFfmpegPath")),
                 "env.setupVenv" => await SetupVenvAsync(param, EmitEvent),
                 "plugins.list" => _envService.ListDecryptPlugins(),
                 "dialog.pickFolder" => ToDialogDto(_dialogs.PickFolder(owner, GetString(param, "title") ?? "选择文件夹", GetString(param, "initialDir"))),
@@ -146,6 +154,8 @@ public sealed class WebViewRpcDispatcher
                 "unpack.start" => await RunUnpackAsync(param, EmitEvent),
                 "unpack.cancel" => CancelJobDto(),
                 "audio.decode" => await DecodeAudioAsync(param, EmitEvent),
+                "video.inspectUsm" => InspectUsm(param),
+                "video.decode" => await DecodeVideoAsync(param, EmitEvent),
                 "browser.categories" => GetCategories(param),
                 "browser.list" => ListFiles(param),
                 "browser.bundleOutputs" => GetBundleOutputs(param),
@@ -205,7 +215,7 @@ public sealed class WebViewRpcDispatcher
         {
             emitEvent("envLog", new { line });
         });
-        var env = await _envService.InspectAsync(py, false);
+        var env = await _envService.InspectAsync(py, false, CancellationToken.None, _settingsStore.Load().CustomFfmpegPath);
         return new { success = ok, log, env };
     }
 
@@ -592,6 +602,240 @@ public sealed class WebViewRpcDispatcher
         }
     }
 
+    private UsmProbeInfo InspectUsm(JsonElement param)
+    {
+        string? filePath = GetString(param, "filePath");
+        string? targetFull = null;
+
+        if (!string.IsNullOrWhiteSpace(filePath))
+        {
+            string full = Path.GetFullPath(filePath.Trim().Trim('"'));
+            if (!full.EndsWith(".usm", StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("仅支持检测 .usm 文件。");
+            targetFull = full;
+        }
+        else
+        {
+            string root = GetString(param, "sourceDir") ?? GetString(param, "outputDir") ?? _resourceHandler.PreviewRoot ?? "";
+            string rel = GetString(param, "relativePath") ?? "";
+            if (string.IsNullOrWhiteSpace(root) || string.IsNullOrWhiteSpace(rel))
+                throw new ArgumentException("缺少有效的文件路径。");
+
+            string rootFull = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                + Path.DirectorySeparatorChar;
+            string norm = rel.Replace('/', Path.DirectorySeparatorChar).TrimStart(Path.DirectorySeparatorChar);
+            string candidate = Path.GetFullPath(Path.Combine(root, norm));
+            if (!candidate.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException($"路径越界: {rel}");
+            targetFull = candidate;
+        }
+
+        return _videoService.Inspect(targetFull);
+    }
+
+    private async Task<object> DecodeVideoAsync(JsonElement param, Action<string, object> emitEvent)
+    {
+        string outputDir = GetString(param, "outputDir") ?? _resourceHandler.PreviewRoot ?? "";
+        if (string.IsNullOrWhiteSpace(outputDir))
+            throw new InvalidOperationException("请先指定有效的输出目录。");
+        Directory.CreateDirectory(outputDir);
+
+        string sourceDir = GetString(param, "sourceDir") ?? outputDir;
+        if (string.IsNullOrWhiteSpace(sourceDir) || !Directory.Exists(sourceDir))
+            throw new InvalidOperationException("源文件目录不存在。");
+
+        string fullSourceRoot = Path.GetFullPath(sourceDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            + Path.DirectorySeparatorChar;
+
+        var relPaths = new List<string>();
+        if (param.ValueKind == JsonValueKind.Object &&
+            param.TryGetProperty("relativePaths", out var arr) &&
+            arr.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var el in arr.EnumerateArray())
+            {
+                string? rp = el.GetString();
+                if (!string.IsNullOrWhiteSpace(rp)) relPaths.Add(rp);
+            }
+        }
+        if (relPaths.Count == 0)
+            throw new InvalidOperationException("未指定需要转码的 CRI USM 视频文件。");
+
+        string outputFormat = GetString(param, "outputFormat") ?? "auto";
+        string? decryptKeyRaw = GetString(param, "decryptKey");
+        string? customFfmpegPath = GetString(param, "customFfmpegPath") ?? _settingsStore.Load().CustomFfmpegPath;
+
+        ulong? decryptKey = null;
+        if (!string.IsNullOrWhiteSpace(decryptKeyRaw))
+        {
+            if (!CriUsmDemuxer.TryParseKey(decryptKeyRaw, out ulong parsedKey))
+                throw new ArgumentException($"无法解析 CRI 解密密钥 \"{decryptKeyRaw}\"（支持十六进制如 0x0011223344556677 或十进制整数）。");
+            decryptKey = parsedKey;
+        }
+
+        var usmPaths = new List<string>();
+        foreach (string rel in relPaths)
+        {
+            string norm = rel.Replace('/', Path.DirectorySeparatorChar).TrimStart(Path.DirectorySeparatorChar);
+            string candidate = Path.GetFullPath(Path.Combine(sourceDir, norm));
+            if (!candidate.StartsWith(fullSourceRoot, StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException($"路径越界: {rel}");
+            if (!File.Exists(candidate)) continue;
+
+            if (Path.GetExtension(candidate).Equals(".usm", StringComparison.OrdinalIgnoreCase))
+            {
+                usmPaths.Add(candidate);
+            }
+        }
+
+        if (usmPaths.Count == 0)
+            throw new InvalidOperationException("所选文件中没有可转码的 .usm 视频文件。");
+
+        var env = await _envService.InspectAsync(null, false, CancellationToken.None, customFfmpegPath);
+        if (string.IsNullOrWhiteSpace(env.FfmpegPath) || !File.Exists(env.FfmpegPath))
+            throw new InvalidOperationException("未找到可用的 ffmpeg.exe。请在「运行环境」面板安装 FFmpeg 或指定自定义 ffmpeg.exe 路径。");
+
+        var cts = new CancellationTokenSource();
+        if (Interlocked.CompareExchange(ref _activeJobCts, cts, null) is not null)
+        {
+            cts.Dispose();
+            throw new InvalidOperationException("已有解包或转码任务正在运行，请先等待或停止。");
+        }
+
+        var sw = Stopwatch.StartNew();
+        _resourceHandler.PreviewRoot = outputDir;
+        var activeWs = _activeWorkspace;
+        StreamWriter? logWriter = null;
+        string? logFilePath = null;
+        var logLock = new Lock();
+        var liveVideoLogs = activeWs is null ? new List<string>() : null;
+        if (activeWs is not null)
+        {
+            try
+            {
+                logWriter = _workspaceService.CreateTaskLogWriter(activeWs.LogsDir, "video_decode", out logFilePath);
+                logWriter.WriteLine($"# UnityBundleUnpacker CRI USM Transcode Log | {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
+                logWriter.WriteLine($"# Output: {outputDir}");
+                logWriter.WriteLine($"# Format: {outputFormat}");
+                logWriter.WriteLine();
+            }
+            catch
+            {
+                logWriter?.Dispose();
+                logWriter = null;
+            }
+        }
+
+        void EmitAndPersistVideoLog(UnpackLogEvent log)
+        {
+            emitEvent("log", log);
+            string formatted = $"[{DateTime.Now:HH:mm:ss}] [{log.Level.ToUpperInvariant()}] [{log.Source}] {log.Message}";
+            if (logWriter is not null)
+            {
+                lock (logLock)
+                {
+                    try { logWriter.WriteLine(formatted); }
+                    catch { }
+                }
+            }
+            else if (liveVideoLogs is not null)
+            {
+                lock (logLock)
+                {
+                    if (liveVideoLogs.Count < 4000) liveVideoLogs.Add(formatted);
+                }
+            }
+        }
+
+        try
+        {
+            var tracks = await _videoService.DecodeAllAsync(
+                usmPaths,
+                [],
+                outputDir,
+                env.FfmpegPath,
+                env.VgmstreamPath,
+                outputFormat,
+                decryptKey,
+                Math.Clamp(Environment.ProcessorCount, 1, 4),
+                ev => EmitThrottledProgress(ev, emitEvent),
+                cts.Token,
+                EmitAndPersistVideoLog);
+
+            sw.Stop();
+            int decodedOk = tracks.Count(t => t.Success);
+            int failed = tracks.Count(t => !t.Success);
+            if (decodedOk > 0)
+            {
+                try { BundleOutputIndexStore.AttachDecodedUsmVideos(outputDir, tracks); } catch { }
+            }
+            EmitThrottledProgress(
+                new UnpackProgressEvent("done", tracks.Count, tracks.Count, decodedOk, failed, sw.Elapsed.TotalSeconds, null, $"CRI USM 转码完成（成功 {decodedOk}，失败 {failed}）"),
+                emitEvent);
+
+            if (activeWs is null)
+            {
+                await FinalizePendingPromotionAsync(
+                    outputDir,
+                    null,
+                    liveVideoLogs,
+                    new WorkspaceLastRunSnapshot(
+                        CompletedUtc: DateTime.UtcNow.ToString("O"),
+                        TaskKind: "video_decode",
+                        Cancelled: false,
+                        ElapsedSeconds: Math.Round(sw.Elapsed.TotalSeconds, 2),
+                        BundlesProcessed: 0,
+                        BundlesTotal: 0,
+                        ExportedTotal: decodedOk,
+                        AudioDecoded: 0,
+                        ErrorCount: failed,
+                        LogFileName: null
+                    ),
+                    emitEvent);
+            }
+
+            return new
+            {
+                cancelled = false,
+                elapsedSeconds = Math.Round(sw.Elapsed.TotalSeconds, 2),
+                decodedOk,
+                failed,
+                outputFolder = "VideoClip/Decoded",
+                tracks,
+                logFileName = logFilePath is not null ? Path.GetFileName(logFilePath) : null
+            };
+        }
+        catch (OperationCanceledException)
+        {
+            sw.Stop();
+            EmitThrottledProgress(
+                new UnpackProgressEvent("cancelled", 0, 0, 0, 0, sw.Elapsed.TotalSeconds, null, "CRI USM 转码已停止"),
+                emitEvent);
+            return new
+            {
+                cancelled = true,
+                elapsedSeconds = Math.Round(sw.Elapsed.TotalSeconds, 2),
+                decodedOk = 0,
+                failed = 0,
+                outputFolder = "VideoClip/Decoded",
+                tracks = Array.Empty<VideoTranscodeManifestEntry>()
+            };
+        }
+        finally
+        {
+            if (logWriter is not null)
+            {
+                lock (logLock)
+                {
+                    try { logWriter.Dispose(); } catch { }
+                    logWriter = null;
+                }
+            }
+            var prev = Interlocked.Exchange(ref _activeJobCts, null);
+            prev?.Dispose();
+        }
+    }
+
     private object GetCategories(JsonElement param)
     {
         string dir = GetString(param, "outputDir") ?? _resourceHandler.PreviewRoot ?? "";
@@ -711,7 +955,7 @@ public sealed class WebViewRpcDispatcher
         string? webView2Version = null;
         try { webView2Version = CoreWebView2Environment.GetAvailableBrowserVersionString(); } catch { }
 
-        var env = await _envService.InspectAsync();
+        var env = await _envService.InspectAsync(null, false, CancellationToken.None, _settingsStore.Load().CustomFfmpegPath);
         string edition = env.BundledPythonReady ? "全自包含版 (Full Self-Contained)" : "依赖框架版 (Framework-Dependent)";
 
         string notices = "";
@@ -742,7 +986,11 @@ public sealed class WebViewRpcDispatcher
             repositoryUrl = "https://github.com/higashitaniyume/UnityBundleUnpacker",
             releasesUrl = "https://github.com/higashitaniyume/UnityBundleUnpacker/releases",
             license = "MIT",
-            thirdPartyNotices = notices
+            thirdPartyNotices = notices,
+            ffmpegReady = env.FfmpegReady,
+            ffmpegVersion = env.FfmpegVersion,
+            ffmpegPath = env.FfmpegPath,
+            ffprobeReady = env.FfprobeReady
         };
     }
 
@@ -1008,6 +1256,7 @@ public sealed class WebViewRpcDispatcher
                     {
                         ".zip" => "zip",
                         ".bnk" or ".pck" or ".wem" => "audio",
+                        ".usm" => "video",
                         _ => "bundle"
                     };
                 return new

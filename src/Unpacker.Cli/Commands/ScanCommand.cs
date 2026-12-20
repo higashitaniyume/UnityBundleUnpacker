@@ -52,6 +52,7 @@ internal static class ScanCommand
                 ? $"[cyan]{scan.ChainedBundleCount} 个包[/]（缺失外部 CAB: {scan.MissingExternalCabCount}）"
                 : "0");
             table.AddRow("散装 Wwise 音频", $"{scan.LooseAudioCount} 个 (.bnk/.pck/.wem)");
+            table.AddRow("散装 CRI USM 视频", $"{scan.LooseVideoCount} 个 (.usm)");
 
             AnsiConsole.Write(table);
 

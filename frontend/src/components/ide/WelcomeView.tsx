@@ -49,6 +49,12 @@ function RecentKindBadge({ kind }: { kind: RecentInputEntry['kind'] }) {
           WWISE
         </span>
       );
+    case 'video':
+      return (
+        <span className="inline-flex h-5 w-12 shrink-0 items-center justify-center rounded-xs border border-fuchsia-500/35 bg-fuchsia-500/12 ide-mono text-[10px] font-medium text-fuchsia-400">
+          USM
+        </span>
+      );
     default:
       return (
         <span className="inline-flex h-5 w-12 shrink-0 items-center justify-center rounded-xs border border-sky-500/35 bg-sky-500/12 ide-mono text-[10px] font-medium text-sky-400">
@@ -67,6 +73,7 @@ export function WelcomeView({ isDraggingOver }: WelcomeViewProps) {
     scanning,
     unpacking,
     decodingAudio,
+    decodingVideo,
     autoScanOnSelect,
     setAutoScanOnSelect,
     setNewWorkspaceDialogOpen,
@@ -85,7 +92,7 @@ export function WelcomeView({ isDraggingOver }: WelcomeViewProps) {
   } = useUnpackerStore();
 
   const [manualPath, setManualPath] = useState(settings.lastInputPath ?? '');
-  const isBusy = scanning || unpacking || decodingAudio;
+  const isBusy = scanning || unpacking || decodingAudio || decodingVideo;
   const recents = settings.recentInputs ?? [];
   const recentWorkspaces = settings.recentWorkspaces ?? [];
 
@@ -112,7 +119,7 @@ export function WelcomeView({ isDraggingOver }: WelcomeViewProps) {
                 Unity Bundle Unpacker
               </h1>
               <p className="ide-mono text-[11px] text-muted-foreground truncate">
-                UnityFS 批量/单包解包 · 链式 CAB 依赖图 · Wwise 音频转码 · .NET 10 + UnityPy + vgmstream
+                UnityFS 批量/单包解包 · 链式 CAB 依赖图 · Wwise 音频与 CRI USM 视频转码 · .NET 10 + UnityPy + vgmstream + FFmpeg
               </p>
             </div>
           </div>
@@ -131,7 +138,7 @@ export function WelcomeView({ isDraggingOver }: WelcomeViewProps) {
               <>
                 <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
                 <span className="ide-mono text-foreground">
-                  UnityPy {env.unityPyVersion ?? 'OK'} · vgmstream {env.vgmstreamReady ? 'OK' : '缺失'}
+                  UnityPy {env.unityPyVersion ?? 'OK'} · vgmstream {env.vgmstreamReady ? 'OK' : '缺失'} · FFmpeg {env.ffmpegReady ? 'OK' : '缺失'}
                 </span>
               </>
             ) : (
@@ -276,7 +283,7 @@ export function WelcomeView({ isDraggingOver }: WelcomeViewProps) {
                     : '快捷打开：拖入工作区 (ubu.json / 文件夹)、Bundle 目录、单包或 ZIP'}
                 </h2>
                 <p className="ide-mono text-[11px] text-muted-foreground leading-relaxed">
-                  工作区 ubu.json / udu.json · 文件夹递归 · 单个 UnityFS / __data / .bundle · .zip · Wwise .bnk / .pck / .wem
+                  工作区 ubu.json / udu.json · 文件夹递归 · 单个 UnityFS / __data / .bundle · .zip · Wwise .bnk/.pck/.wem · CRI .usm
                 </p>
                 <p className="text-[11px] text-muted-foreground/85">
                   自动检测并剥离前置混淆文件头，并自动建立跨包链式 CAB 依赖图

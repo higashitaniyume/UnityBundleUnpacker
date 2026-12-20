@@ -18,7 +18,7 @@ export function splitFileName(name: string): [string, string] {
   return [name.slice(0, dot), name.slice(dot)];
 }
 
-const STRIP_OUTPUT_EXTS = ['.zip', '.bundle', '.unity3d', '.ab', '.assets', '.bnk', '.pck', '.wem'];
+const STRIP_OUTPUT_EXTS = ['.zip', '.bundle', '.unity3d', '.ab', '.assets', '.bnk', '.pck', '.wem', '.usm'];
 
 export function suggestOutputDir(src: string): string {
   const clean = src.replace(/[\\/]+$/, '');
@@ -58,6 +58,11 @@ export function isWwiseAudioExt(ext?: string | null): boolean {
   if (!ext) return false;
   const lower = ext.toLowerCase();
   return lower === '.bnk' || lower === '.pck' || lower === '.wem';
+}
+
+export function isCriUsmExt(ext?: string | null): boolean {
+  if (!ext) return false;
+  return ext.toLowerCase() === '.usm';
 }
 
 export function joinWindowsPath(root: string, relativePath: string): string {

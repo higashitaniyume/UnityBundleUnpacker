@@ -11,6 +11,7 @@ using UnityBundleUnpacker.Core.Models;
 using UnityBundleUnpacker.Core.RuntimeEnv;
 using UnityBundleUnpacker.Core.Scheduling;
 using UnityBundleUnpacker.Core.Settings;
+using UnityBundleUnpacker.Core.Video;
 using UnityBundleUnpacker.Core.Workspace;
 using Xunit;
 
@@ -29,6 +30,7 @@ public class CoreEngineTests
         Assert.NotNull(sp.GetRequiredService<IBundleIndexingService>());
         Assert.NotNull(sp.GetRequiredService<IPythonEnvironmentService>());
         Assert.NotNull(sp.GetRequiredService<IWwiseAudioService>());
+        Assert.NotNull(sp.GetRequiredService<IUsmVideoService>());
         Assert.NotNull(sp.GetRequiredService<IAssetBrowserService>());
         Assert.NotNull(sp.GetRequiredService<IWorkspaceService>());
         Assert.NotNull(sp.GetRequiredService<IUnpackOrchestrator>());
@@ -627,5 +629,230 @@ public class CoreEngineTests
             CallCount++;
             return Task.FromResult(new List<AudioTrackManifestEntry>());
         }
+    }
+
+    [Fact]
+    public void CriUsmDemuxer_InspectDemuxAndKeyParsing_WorksOnDualStreamContainer()
+    {
+        Assert.True(CriUsmDemuxer.TryParseKey("0x0011223344556677", out ulong k1));
+        Assert.Equal(0x0011223344556677UL, k1);
+        Assert.True(CriUsmDemuxer.TryParseKey("0011223344556677", out ulong k2));
+        Assert.Equal(11223344556677UL, k2);
+        Assert.True(CriUsmDemuxer.TryParseKey("deadbeef01", out ulong k3));
+        Assert.Equal(0xdeadbeef01UL, k3);
+        Assert.False(CriUsmDemuxer.TryParseKey("not-a-key", out _));
+        Assert.False(CriUsmDemuxer.TryParseKey("", out _));
+
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"ubu_usm_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            string usmPath = Path.Combine(tempRoot, "VSkill_Demo.usm");
+            byte[] sfvPayload = [0x00, 0x00, 0x01, 0xB3, 0x5E, 0x04, 0x38, 0x15, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x11, 0x22];
+            byte[] alpPayload = [0x00, 0x00, 0x01, 0xB3, 0x5E, 0x04, 0x38, 0x15, 0x99, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22];
+
+            byte[] utfHeader = BuildTestVideoHdrUtf(
+                codedW: 1504, codedH: 1080, dispW: 1500, dispH: 1080,
+                fpsN: 30000, fpsD: 1000, totalFrames: 40, mpegCodec: 1);
+
+            using (var ms = new MemoryStream())
+            {
+                WriteCriChunk(ms, "CRID"u8, dtype: 1, channel: 0, payload: new byte[32]);
+                WriteCriChunk(ms, "@SFV"u8, dtype: 1, channel: 0, payload: utfHeader);
+                WriteCriChunk(ms, "@ALP"u8, dtype: 1, channel: 0, payload: utfHeader);
+                WriteCriChunk(ms, "@SFV"u8, dtype: 0, channel: 0, payload: sfvPayload);
+                WriteCriChunk(ms, "@ALP"u8, dtype: 0, channel: 0, payload: alpPayload);
+                WriteCriChunk(ms, "@SFV"u8, dtype: 2, channel: 0, payload: Encoding.ASCII.GetBytes("#CONTENTS END   \0"));
+                WriteCriChunk(ms, "@ALP"u8, dtype: 2, channel: 0, payload: Encoding.ASCII.GetBytes("#CONTENTS END   \0"));
+                File.WriteAllBytes(usmPath, ms.ToArray());
+            }
+
+            var probe = CriUsmDemuxer.Inspect(usmPath);
+            Assert.True(probe.Valid);
+            Assert.Equal(1504, probe.CodedWidth);
+            Assert.Equal(1080, probe.CodedHeight);
+            Assert.Equal(1500, probe.DisplayWidth);
+            Assert.Equal(1080, probe.DisplayHeight);
+            Assert.Equal(30.0, probe.FrameRate);
+            Assert.Equal(40, probe.TotalFrames);
+            Assert.Equal("MPEG-1", probe.VideoCodec);
+            Assert.True(probe.HasAlpha);
+            Assert.False(probe.IsEncrypted);
+
+            string demuxDir = Path.Combine(tempRoot, "demux");
+            var demuxed = CriUsmDemuxer.Demux(usmPath, demuxDir, decryptKey: null);
+            Assert.NotNull(demuxed.VideoStreamPath);
+            Assert.NotNull(demuxed.AlphaStreamPath);
+            Assert.EndsWith(".m1v", demuxed.VideoStreamPath);
+            Assert.Equal(sfvPayload, File.ReadAllBytes(demuxed.VideoStreamPath!));
+            Assert.Equal(alpPayload, File.ReadAllBytes(demuxed.AlphaStreamPath!));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void BundleScanner_AndProvenance_HandleUsmVideosEndToEnd()
+    {
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"ubu_usm_scan_{Guid.NewGuid():N}");
+        string inDir = Path.Combine(tempRoot, "in");
+        string outDir = Path.Combine(tempRoot, "out");
+        Directory.CreateDirectory(inDir);
+        Directory.CreateDirectory(Path.Combine(outDir, "VideoClip", "CRI_USM"));
+        Directory.CreateDirectory(Path.Combine(outDir, "VideoClip", "Decoded"));
+
+        try
+        {
+            byte[] fakeUsm = new byte[64];
+            "CRID"u8.CopyTo(fakeUsm);
+            string looseUsm = Path.Combine(inDir, "intro.usm");
+            File.WriteAllBytes(looseUsm, fakeUsm);
+
+            var dirReport = BundleScanner.Scan(inDir);
+            Assert.NotNull(dirReport.LooseVideoFiles);
+            Assert.Single(dirReport.LooseVideoFiles!);
+            Assert.Equal(".usm", dirReport.LooseVideoFiles![0].Extension);
+
+            var singleReport = BundleScanner.Scan(looseUsm);
+            Assert.Single(singleReport.LooseVideoFiles!);
+            Assert.Empty(singleReport.Warnings);
+
+            // Verify provenance linking for extracted .usm -> transcoded .mp4
+            string extractedUsm = Path.Combine(outDir, "VideoClip", "CRI_USM", "VSkill_Hero117_Max.usm");
+            string decodedMp4 = Path.Combine(outDir, "VideoClip", "Decoded", "VSkill_Hero117_Max.mp4");
+            File.WriteAllBytes(extractedUsm, fakeUsm);
+            File.WriteAllBytes(decodedMp4, [0, 0, 0, 24, (byte)'f', (byte)'t', (byte)'y', (byte)'p']);
+
+            BundleOutputIndexStore.MergeAndSave(outDir,
+            [
+                new BundleOutputRecord(
+                    BundleId: "b_usm",
+                    SourcePath: @"C:\Game\012408c6.bundle",
+                    RelativePath: "012408c6.bundle",
+                    BundleName: "012408c6.bundle",
+                    LastUnpackedUtc: "2026-12-20T08:00:00Z",
+                    ExportTypesUsed: ["VideoClip"],
+                    ExportedCount: 1,
+                    ExportedCounts: new() { ["CriUsm(.usm)"] = 1 },
+                    ObjectTypes: new() { ["MonoBehaviour"] = 1 },
+                    OutputDirs: ["VideoClip/CRI_USM"],
+                    OutputFiles: ["VideoClip/CRI_USM/VSkill_Hero117_Max.usm"]
+                )
+            ]);
+
+            BundleOutputIndexStore.AttachDecodedUsmVideos(outDir,
+            [
+                new VideoTranscodeManifestEntry(
+                    SourceUsmFile: extractedUsm,
+                    OutputRelativePath: "VideoClip/Decoded/VSkill_Hero117_Max.mp4",
+                    Format: "mp4",
+                    OutputBytes: 8,
+                    Success: true,
+                    Width: 1500,
+                    Height: 1080,
+                    FrameRate: 30,
+                    HasAlpha: true,
+                    HasAudio: false,
+                    Error: null
+                )
+            ]);
+
+            var loaded = BundleOutputIndexStore.Load(outDir, verifyExistsOnDisk: true);
+            var rec = Assert.Single(loaded.Bundles);
+            Assert.Equal(2, rec.ExportedCount);
+            Assert.Contains("VideoClip/CRI_USM/VSkill_Hero117_Max.usm", rec.OutputFiles);
+            Assert.Contains("VideoClip/Decoded/VSkill_Hero117_Max.mp4", rec.OutputFiles);
+            Assert.Contains("VideoClip/Decoded", rec.OutputDirs);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    private static void WriteCriChunk(Stream s, ReadOnlySpan<byte> fourCc, byte dtype, byte channel, byte[] payload)
+    {
+        Span<byte> hdr = stackalloc byte[32];
+        hdr.Clear();
+        fourCc[..4].CopyTo(hdr[..4]);
+        int pad = (32 - (payload.Length % 32)) % 32;
+        uint chunkSize = (uint)(24 + payload.Length + pad);
+        BinaryPrimitives.WriteUInt32BigEndian(hdr[4..8], chunkSize);
+        BinaryPrimitives.WriteUInt16BigEndian(hdr[8..10], 24);
+        BinaryPrimitives.WriteUInt16BigEndian(hdr[10..12], (ushort)pad);
+        hdr[12] = channel;
+        hdr[15] = dtype;
+        s.Write(hdr);
+        s.Write(payload);
+        if (pad > 0) s.Write(new byte[pad]);
+    }
+
+    private static byte[] BuildTestVideoHdrUtf(
+        int codedW, int codedH, int dispW, int dispH, int fpsN, int fpsD, int totalFrames, byte mpegCodec)
+    {
+        var cols = new (string Name, uint Val)[]
+        {
+            ("width", (uint)codedW),
+            ("height", (uint)codedH),
+            ("disp_width", (uint)dispW),
+            ("disp_height", (uint)dispH),
+            ("framerate_n", (uint)fpsN),
+            ("framerate_d", (uint)fpsD),
+            ("total_frames", (uint)totalFrames),
+            ("mpeg_codec", mpegCodec),
+        };
+
+        using var strings = new MemoryStream();
+        strings.Write(Encoding.ASCII.GetBytes("<NULL>\0"));
+        uint tableNameOff = (uint)strings.Position;
+        strings.Write(Encoding.ASCII.GetBytes("VIDEO_HDRINFO\0"));
+        var colNameOffs = new uint[cols.Length];
+        for (int i = 0; i < cols.Length; i++)
+        {
+            colNameOffs[i] = (uint)strings.Position;
+            strings.Write(Encoding.ASCII.GetBytes(cols[i].Name + "\0"));
+        }
+        byte[] strBytes = strings.ToArray();
+
+        // @UTF body (after 8-byte "@UTF" + payloadSize):
+        // header is 24 bytes, schema is cols.Length * 5 bytes (type=0x54: per-row uint32)
+        int schemaLen = cols.Length * 5;
+        uint rowsOffset = (uint)(24 + schemaLen);
+        ushort rowWidth = (ushort)(cols.Length * 4);
+        uint stringsOffset = rowsOffset + rowWidth;
+        uint dataOffset = stringsOffset + (uint)strBytes.Length;
+
+        using var body = new MemoryStream();
+        byte[] u = new byte[4];
+        void W32(uint v) { BinaryPrimitives.WriteUInt32BigEndian(u, v); body.Write(u, 0, 4); }
+        void W16(ushort v) { BinaryPrimitives.WriteUInt16BigEndian(u, v); body.Write(u, 0, 2); }
+
+        W32(rowsOffset);
+        W32(stringsOffset);
+        W32(dataOffset);
+        W32(tableNameOff);
+        W16((ushort)cols.Length);
+        W16(rowWidth);
+        W32(1); // rowCount
+
+        for (int i = 0; i < cols.Length; i++)
+        {
+            body.WriteByte(0x50 | 0x04); // per-row | uint32
+            W32(colNameOffs[i]);
+        }
+        for (int i = 0; i < cols.Length; i++)
+        {
+            W32(cols[i].Val);
+        }
+        body.Write(strBytes);
+
+        byte[] bodyBytes = body.ToArray();
+        byte[] full = new byte[8 + bodyBytes.Length];
+        "@UTF"u8.CopyTo(full);
+        BinaryPrimitives.WriteUInt32BigEndian(full.AsSpan(4, 4), (uint)bodyBytes.Length);
+        bodyBytes.CopyTo(full.AsSpan(8));
+        return full;
     }
 }

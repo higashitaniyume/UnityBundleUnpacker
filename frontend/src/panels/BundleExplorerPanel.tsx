@@ -11,6 +11,7 @@ import {
   ChevronsDownUp,
   ChevronsUpDown,
   Copy,
+  Film,
   Filter,
   Folder,
   FolderOpen,
@@ -32,7 +33,7 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger,
 } from '@/components/ui/context-menu';
-import { bridge, type BundleFileEntry, type LooseAudioEntry } from '@/lib/bridge';
+import { bridge, type BundleFileEntry, type LooseAudioEntry, type LooseVideoEntry } from '@/lib/bridge';
 import {
   ALL_EXPORT_TYPE_KEYS,
   buildBundleOutputLookup,
@@ -52,7 +53,8 @@ import { useUnpackerStore } from '@/store/useUnpackerStore';
 
 type SourceTreeItem =
   | { kind: 'bundle'; bundle: BundleFileEntry }
-  | { kind: 'audio'; audio: LooseAudioEntry };
+  | { kind: 'audio'; audio: LooseAudioEntry }
+  | { kind: 'video'; video: LooseVideoEntry };
 
 export function BundleExplorerPanel() {
   const {
@@ -66,6 +68,7 @@ export function BundleExplorerPanel() {
     scanning,
     unpacking,
     decodingAudio,
+    decodingVideo,
     env,
     selectBundleFolder,
     selectBundle,
@@ -74,9 +77,10 @@ export function BundleExplorerPanel() {
     runUnpack,
     jumpToBundleOutputs,
     decodeAudioFiles,
+    decodeUsmFiles,
   } = useUnpackerStore();
 
-  const isBusy = scanning || unpacking || decodingAudio;
+  const isBusy = scanning || unpacking || decodingAudio || decodingVideo;
   const partialFilter = isPartialExportFilter(settings.exportTypes);
   const filterSummary = formatExportFilterSummary(settings.exportTypes);
   const checkedSet = useMemo(() => new Set(checkedBundleIds), [checkedBundleIds]);
@@ -116,6 +120,10 @@ export function BundleExplorerPanel() {
         if (q && !a.relativePath.toLowerCase().includes(q)) continue;
         result.push({ kind: 'audio', audio: a });
       }
+      for (const v of scanResult?.looseVideoFiles ?? []) {
+        if (q && !v.relativePath.toLowerCase().includes(q)) continue;
+        result.push({ kind: 'video', video: v });
+      }
     }
     return result;
   }, [scanResult, filter, query]);
@@ -124,8 +132,13 @@ export function BundleExplorerPanel() {
     () =>
       buildFileTree(
         filteredItems,
-        (it) => (it.kind === 'bundle' ? it.bundle.relativePath : `Wwise 音频/${it.audio.relativePath}`),
-        (it) => (it.kind === 'bundle' ? it.bundle.fileSize : it.audio.fileSize)
+        (it) =>
+          it.kind === 'bundle'
+            ? it.bundle.relativePath
+            : it.kind === 'audio'
+              ? `Wwise 音频/${it.audio.relativePath}`
+              : `CRI USM 视频/${it.video.relativePath}`,
+        (it) => (it.kind === 'bundle' ? it.bundle.fileSize : it.kind === 'audio' ? it.audio.fileSize : it.video.fileSize)
       ),
     [filteredItems]
   );
@@ -141,10 +154,10 @@ export function BundleExplorerPanel() {
     if (!treeMode) {
       return filteredItems.map((it) => ({
         kind: 'file' as const,
-        path: it.kind === 'bundle' ? it.bundle.relativePath : it.audio.relativePath,
-        name: it.kind === 'bundle' ? it.bundle.fileName : it.audio.fileName,
+        path: it.kind === 'bundle' ? it.bundle.relativePath : it.kind === 'audio' ? it.audio.relativePath : it.video.relativePath,
+        name: it.kind === 'bundle' ? it.bundle.fileName : it.kind === 'audio' ? it.audio.fileName : it.video.fileName,
         depth: 0,
-        sizeBytes: it.kind === 'bundle' ? it.bundle.fileSize : it.audio.fileSize,
+        sizeBytes: it.kind === 'bundle' ? it.bundle.fileSize : it.kind === 'audio' ? it.audio.fileSize : it.video.fileSize,
         item: it,
       }));
     }
@@ -266,7 +279,9 @@ export function BundleExplorerPanel() {
               if (row.kind === 'folder') {
                 const isSelectedFolder = selectedBundleFolder === row.path;
                 const isAudioVirtual = row.path === 'Wwise 音频' || row.path.startsWith('Wwise 音频/');
-                const folderBundleIds = !isAudioVirtual
+                const isVideoVirtual = row.path === 'CRI USM 视频' || row.path.startsWith('CRI USM 视频/');
+                const isVirtual = isAudioVirtual || isVideoVirtual;
+                const folderBundleIds = !isVirtual
                   ? (scanResult?.bundles ?? [])
                       .filter((b) => folderContainsPath(row.path, b.relativePath))
                       .map((b) => b.id)
@@ -275,6 +290,12 @@ export function BundleExplorerPanel() {
                   ? (scanResult?.looseAudioFiles ?? []).filter((a) => {
                       const vpath = `Wwise 音频/${a.relativePath}`;
                       return row.path === 'Wwise 音频' || folderContainsPath(row.path, vpath);
+                    })
+                  : [];
+                const folderVideoFiles = isVideoVirtual
+                  ? (scanResult?.looseVideoFiles ?? []).filter((v) => {
+                      const vpath = `CRI USM 视频/${v.relativePath}`;
+                      return row.path === 'CRI USM 视频' || folderContainsPath(row.path, vpath);
                     })
                   : [];
 
@@ -309,7 +330,7 @@ export function BundleExplorerPanel() {
                         <button
                           type="button"
                           onClick={() => {
-                            if (!isAudioVirtual) selectBundleFolder(row.path);
+                            if (!isVirtual) selectBundleFolder(row.path);
                           }}
                           onDoubleClick={() => toggleFolder(row.path)}
                           className="flex flex-1 min-w-0 items-center gap-1.5 text-left cursor-pointer"
@@ -394,6 +415,47 @@ export function BundleExplorerPanel() {
                           <ContextMenuSeparator />
                         </>
                       )}
+                      {folderVideoFiles.length > 0 && !scanResult?.isZipInput && (
+                        <>
+                          <ContextMenuItem
+                            disabled={isBusy || !outputDir.trim() || !env?.ffmpegReady}
+                            onSelect={() => {
+                              if (!scanResult) return;
+                              decodeUsmFiles(
+                                folderVideoFiles.map((v) => v.relativePath),
+                                {
+                                  sourceDir: scanResult.inputPath,
+                                  outputDir: outputDir.trim(),
+                                  format: 'mp4',
+                                  label: `${row.name} (${folderVideoFiles.length} 个 USM)`,
+                                }
+                              );
+                            }}
+                          >
+                            <Film className="h-3.5 w-3.5 text-fuchsia-400" />
+                            <span>一键转码本目录 USM ({folderVideoFiles.length}) → MP4</span>
+                          </ContextMenuItem>
+                          <ContextMenuItem
+                            disabled={isBusy || !outputDir.trim() || !env?.ffmpegReady}
+                            onSelect={() => {
+                              if (!scanResult) return;
+                              decodeUsmFiles(
+                                folderVideoFiles.map((v) => v.relativePath),
+                                {
+                                  sourceDir: scanResult.inputPath,
+                                  outputDir: outputDir.trim(),
+                                  format: 'auto',
+                                  label: `${row.name} (${folderVideoFiles.length} 个 USM)`,
+                                }
+                              );
+                            }}
+                          >
+                            <Film className="h-3.5 w-3.5 text-sky-400" />
+                            <span>智能转码本目录 USM ({folderVideoFiles.length} · 自动透明)</span>
+                          </ContextMenuItem>
+                          <ContextMenuSeparator />
+                        </>
+                      )}
                       <ContextMenuItem onSelect={() => toggleFolder(row.path)}>
                         <FolderOpen className="h-3.5 w-3.5" />
                         <span>{row.expanded ? '折叠此目录' : '展开此目录'}</span>
@@ -467,6 +529,104 @@ export function BundleExplorerPanel() {
                         <span>复制文件名</span>
                       </ContextMenuItem>
                       <ContextMenuItem onSelect={() => copyVal('完整路径', a.sourcePath)}>
+                        <Copy className="h-3.5 w-3.5" />
+                        <span>复制完整路径</span>
+                      </ContextMenuItem>
+                    </ContextMenuContent>
+                  </ContextMenu>
+                );
+              }
+
+              if (row.item.kind === 'video') {
+                const v = row.item.video;
+                const canDecodeLoose =
+                  !isBusy && Boolean(outputDir.trim()) && Boolean(env?.ffmpegReady) && !scanResult?.isZipInput;
+                return (
+                  <ContextMenu key={`v:${v.relativePath}`}>
+                    <ContextMenuTrigger asChild>
+                      <div
+                        role="treeitem"
+                        aria-selected={false}
+                        style={{
+                          position: 'absolute',
+                          top: 0,
+                          left: 0,
+                          width: '100%',
+                          height: vr.size,
+                          transform: `translateY(${vr.start}px)`,
+                          paddingLeft: indentPx + (treeMode ? 16 : 0),
+                        }}
+                        className="flex items-center gap-1.5 pr-2 text-[11.5px] text-foreground/85 hover:bg-accent cursor-default"
+                      >
+                        <Film className="h-3.5 w-3.5 shrink-0 text-fuchsia-400" aria-hidden="true" />
+                        <span className="truncate flex-1 ide-mono" title={v.relativePath}>
+                          {v.fileName}
+                        </span>
+                        <span className="ide-mono text-[10px] text-muted-foreground shrink-0 tabular-nums">
+                          {formatBytes(v.fileSize)}
+                        </span>
+                      </div>
+                    </ContextMenuTrigger>
+                    <ContextMenuContent>
+                      <ContextMenuLabel>{v.fileName}</ContextMenuLabel>
+                      <ContextMenuSeparator />
+                      <ContextMenuItem
+                        disabled={!canDecodeLoose}
+                        onSelect={() => {
+                          const { parent, leaf } = splitPathLeaf(v.sourcePath);
+                          decodeUsmFiles([leaf], {
+                            sourceDir: parent,
+                            outputDir: outputDir.trim(),
+                            format: 'mp4',
+                            label: v.fileName,
+                          });
+                        }}
+                      >
+                        <Film className="h-3.5 w-3.5 text-fuchsia-400" />
+                        <span>一键转码为 MP4 (→ VideoClip/Decoded)</span>
+                      </ContextMenuItem>
+                      <ContextMenuItem
+                        disabled={!canDecodeLoose}
+                        onSelect={() => {
+                          const { parent, leaf } = splitPathLeaf(v.sourcePath);
+                          decodeUsmFiles([leaf], {
+                            sourceDir: parent,
+                            outputDir: outputDir.trim(),
+                            format: 'webm',
+                            label: v.fileName,
+                          });
+                        }}
+                      >
+                        <Film className="h-3.5 w-3.5 text-violet-400" />
+                        <span>一键转码为透明 WebM</span>
+                      </ContextMenuItem>
+                      <ContextMenuItem
+                        disabled={!canDecodeLoose}
+                        onSelect={() => {
+                          const { parent, leaf } = splitPathLeaf(v.sourcePath);
+                          decodeUsmFiles([leaf], {
+                            sourceDir: parent,
+                            outputDir: outputDir.trim(),
+                            format: 'auto',
+                            label: v.fileName,
+                          });
+                        }}
+                      >
+                        <Film className="h-3.5 w-3.5 text-sky-400" />
+                        <span>智能转码 (自动识别透明通道)</span>
+                      </ContextMenuItem>
+                      {!scanResult?.isZipInput && (
+                        <ContextMenuItem onSelect={() => bridge.call('shell.openPath', { path: v.sourcePath, select: true })}>
+                          <FolderOpen className="h-3.5 w-3.5 text-amber-500" />
+                          <span>在资源管理器中定位</span>
+                        </ContextMenuItem>
+                      )}
+                      <ContextMenuSeparator />
+                      <ContextMenuItem onSelect={() => copyVal('文件名', v.fileName)}>
+                        <Copy className="h-3.5 w-3.5" />
+                        <span>复制文件名</span>
+                      </ContextMenuItem>
+                      <ContextMenuItem onSelect={() => copyVal('完整路径', v.sourcePath)}>
                         <Copy className="h-3.5 w-3.5" />
                         <span>复制完整路径</span>
                       </ContextMenuItem>

@@ -239,6 +239,133 @@ public static class BundleOutputIndexStore
         }
     }
 
+    /// <summary>
+    /// Links newly transcoded CRI USM (.mp4 / .webm) videos back to whichever bundle extracted the originating .usm file.
+    /// </summary>
+    public static void AttachDecodedUsmVideos(string outputDir, IReadOnlyList<VideoTranscodeManifestEntry> tracks)
+    {
+        if (string.IsNullOrWhiteSpace(outputDir) || tracks.Count == 0) return;
+
+        var okTracks = tracks
+            .Where(t => t.Success && !string.IsNullOrWhiteSpace(t.OutputRelativePath) && !string.IsNullOrWhiteSpace(t.SourceUsmFile))
+            .ToList();
+        if (okTracks.Count == 0) return;
+
+        lock (Gate)
+        {
+            var index = LoadUnlocked(outputDir);
+            if (index.Bundles.Count == 0) return;
+
+            var byUsmRel = new Dictionary<string, List<VideoTranscodeManifestEntry>>(StringComparer.OrdinalIgnoreCase);
+            var byUsmName = new Dictionary<string, List<VideoTranscodeManifestEntry>>(StringComparer.OrdinalIgnoreCase);
+            string fullOut = Path.GetFullPath(outputDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                + Path.DirectorySeparatorChar;
+
+            foreach (var tr in okTracks)
+            {
+                string src = tr.SourceUsmFile;
+                string usmFileName = Path.GetFileName(src);
+                if (!string.IsNullOrWhiteSpace(usmFileName))
+                {
+                    if (!byUsmName.TryGetValue(usmFileName, out var listByName))
+                    {
+                        listByName = [];
+                        byUsmName[usmFileName] = listByName;
+                    }
+                    listByName.Add(tr);
+                }
+
+                string normRel = src.Replace('\\', '/');
+                if (Path.IsPathRooted(src))
+                {
+                    string fullSrc = Path.GetFullPath(src);
+                    if (fullSrc.StartsWith(fullOut, StringComparison.OrdinalIgnoreCase))
+                        normRel = Path.GetRelativePath(outputDir, fullSrc).Replace('\\', '/');
+                }
+
+                if (!byUsmRel.TryGetValue(normRel, out var listByRel))
+                {
+                    listByRel = [];
+                    byUsmRel[normRel] = listByRel;
+                }
+                listByRel.Add(tr);
+            }
+
+            bool changed = false;
+            for (int i = 0; i < index.Bundles.Count; i++)
+            {
+                var rec = index.Bundles[i];
+                var matchedTracks = new List<VideoTranscodeManifestEntry>();
+                var seenTrackPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                foreach (string file in rec.OutputFiles)
+                {
+                    if (!file.EndsWith(".usm", StringComparison.OrdinalIgnoreCase)) continue;
+                    string norm = file.Replace('\\', '/');
+                    if (byUsmRel.TryGetValue(norm, out var relMatches))
+                    {
+                        foreach (var m in relMatches)
+                            if (seenTrackPaths.Add(m.OutputRelativePath)) matchedTracks.Add(m);
+                    }
+                    else
+                    {
+                        string fname = Path.GetFileName(norm);
+                        if (byUsmName.TryGetValue(fname, out var nameMatches))
+                        {
+                            foreach (var m in nameMatches)
+                                if (seenTrackPaths.Add(m.OutputRelativePath)) matchedTracks.Add(m);
+                        }
+                    }
+                }
+
+                if (matchedTracks.Count == 0) continue;
+
+                var mergedFiles = new List<string>(rec.OutputFiles);
+                var existingFiles = new HashSet<string>(mergedFiles, StringComparer.OrdinalIgnoreCase);
+                var mergedDirs = new List<string>(rec.OutputDirs);
+                var existingDirs = new HashSet<string>(mergedDirs, StringComparer.OrdinalIgnoreCase);
+                bool truncated = rec.OutputFilesTruncated;
+                int added = 0;
+
+                foreach (var tr in matchedTracks)
+                {
+                    string vidRel = tr.OutputRelativePath.Replace('\\', '/');
+                    AddParentDir(vidRel, mergedDirs, existingDirs);
+                    if (existingFiles.Add(vidRel))
+                    {
+                        added++;
+                        if (mergedFiles.Count < MaxTrackedFilesPerBundle)
+                            mergedFiles.Add(vidRel);
+                        else
+                            truncated = true;
+                    }
+                }
+
+                if (added == 0) continue;
+
+                var mergedCounts = new Dictionary<string, int>(rec.ExportedCounts, StringComparer.Ordinal);
+                mergedCounts["UsmDecoded(.mp4/.webm)"] = mergedCounts.GetValueOrDefault("UsmDecoded(.mp4/.webm)") + added;
+
+                index.Bundles[i] = rec with
+                {
+                    LastUnpackedUtc = DateTime.UtcNow.ToString("O"),
+                    ExportedCount = truncated ? rec.ExportedCount + added : mergedFiles.Count,
+                    ExportedCounts = mergedCounts,
+                    OutputDirs = mergedDirs,
+                    OutputFiles = mergedFiles,
+                    OutputFilesTruncated = truncated
+                };
+                changed = true;
+            }
+
+            if (changed)
+            {
+                index.UpdatedUtc = DateTime.UtcNow.ToString("O");
+                SaveUnlocked(outputDir, index);
+            }
+        }
+    }
+
     public static void UpdateRenamedFile(string outputDir, string oldRelativePath, string newRelativePath)
     {
         if (string.IsNullOrWhiteSpace(outputDir) ||

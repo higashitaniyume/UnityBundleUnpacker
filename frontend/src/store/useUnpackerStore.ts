@@ -17,6 +17,7 @@ import {
   type ScanResult,
   type UnpackProgressEvent,
   type UnpackSummary,
+  type VideoDecodeResult,
   type WindowStatePayload,
   type WorkspaceInfo,
   type WorkspacePromotedEvent,
@@ -45,7 +46,7 @@ export const ALL_EXPORT_TYPES = [
   { key: 'Texture2D', label: 'Texture2D', ext: '.png' },
   { key: 'Sprite', label: 'Sprite / Diced', ext: '.png' },
   { key: 'Audio', label: 'Audio (Wwise / FSB5)', ext: '.wav' },
-  { key: 'VideoClip', label: 'VideoClip', ext: '.webm/.mp4' },
+  { key: 'VideoClip', label: 'VideoClip / CRI USM', ext: '.mp4/.webm/.usm' },
   { key: 'TextAsset', label: 'TextAsset', ext: '.bytes/.txt' },
   { key: 'Font', label: 'Font', ext: '.ttf/.otf' },
   { key: 'Mesh', label: 'Mesh', ext: '.obj' },
@@ -56,12 +57,13 @@ export const ALL_EXPORT_TYPES = [
 ] as const;
 
 export const SINGLE_FILE_FILTER =
-  'Unity Bundle / Wwise 音频 / 压缩包 (*.bundle;*.ab;*.unity3d;*.assets;*.zip;*.bnk;*.pck;*.wem)|*.bundle;*.ab;*.unity3d;*.assets;*.zip;*.bnk;*.pck;*.wem|所有文件（含无后缀 __data）(*.*)|*.*';
+  'Unity Bundle / 音频 / CRI USM / 压缩包 (*.bundle;*.ab;*.unity3d;*.assets;*.zip;*.bnk;*.pck;*.wem;*.usm)|*.bundle;*.ab;*.unity3d;*.assets;*.zip;*.bnk;*.pck;*.wem;*.usm|所有文件（含无后缀 __data）(*.*)|*.*';
 
 const DEFAULT_SETTINGS: AppSettings = {
   theme: 'auto',
   customPythonPath: null,
   useSystemPythonDirectly: false,
+  customFfmpegPath: null,
   pipMirror: 'tsinghua',
   maxWorkers: 8,
   pngCompressionLevel: 3,
@@ -70,6 +72,10 @@ const DEFAULT_SETTINGS: AppSettings = {
   ignoreAudioLoops: true,
   stageLocallyIfNetworkDrive: true,
   includeLooseAudio: true,
+  decodeUsmVideo: true,
+  usmOutputFormat: 'auto',
+  includeLooseVideo: true,
+  usmDecryptKey: null,
   autoResolveSingleBundleDeps: true,
   lastWorkspaceDir: null,
   lastInputPath: null,
@@ -114,6 +120,10 @@ function buildWorkspaceConfig(settings: AppSettings, decryptPluginPath: string):
     ignoreAudioLoops: settings.ignoreAudioLoops,
     stageLocallyIfNetworkDrive: settings.stageLocallyIfNetworkDrive,
     includeLooseAudio: settings.includeLooseAudio,
+    decodeUsmVideo: settings.decodeUsmVideo,
+    usmOutputFormat: settings.usmOutputFormat,
+    includeLooseVideo: settings.includeLooseVideo,
+    usmDecryptKey: settings.usmDecryptKey || null,
     autoResolveSingleBundleDeps: settings.autoResolveSingleBundleDeps,
     decryptPluginPath: decryptPluginPath || null,
   };
@@ -132,6 +142,7 @@ function inferKindFromPath(path: string): RecentInputEntry['kind'] {
   const lower = path.trim().toLowerCase();
   if (lower.endsWith('.zip')) return 'zip';
   if (lower.endsWith('.bnk') || lower.endsWith('.pck') || lower.endsWith('.wem')) return 'audio';
+  if (lower.endsWith('.usm')) return 'video';
   return 'folder';
 }
 
@@ -233,6 +244,7 @@ interface UnpackerState {
   scanResult: ScanResult | null;
   unpacking: boolean;
   decodingAudio: boolean;
+  decodingVideo: boolean;
   progress: UnpackProgressEvent | null;
   summary: UnpackSummary | null;
 
@@ -304,7 +316,7 @@ interface UnpackerState {
   clearRecentInputs: () => void;
 
   bootstrap: () => Promise<void>;
-  refreshEnv: (overridePy?: string | null, overrideUseSys?: boolean) => Promise<void>;
+  refreshEnv: (overridePy?: string | null, overrideUseSys?: boolean, overrideFfmpeg?: string | null) => Promise<void>;
   refreshBrowser: () => Promise<void>;
   setupVenv: () => Promise<void>;
   runScan: () => Promise<void>;
@@ -312,6 +324,10 @@ interface UnpackerState {
   decodeAudioFiles: (
     relativePaths: string[],
     opts?: { sourceDir?: string; outputDir?: string; label?: string }
+  ) => Promise<void>;
+  decodeUsmFiles: (
+    relativePaths: string[],
+    opts?: { sourceDir?: string; outputDir?: string; format?: 'auto' | 'mp4' | 'webm'; label?: string }
   ) => Promise<void>;
   cancelUnpack: () => Promise<void>;
 }
@@ -384,6 +400,7 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
   scanResult: null,
   unpacking: false,
   decodingAudio: false,
+  decodingVideo: false,
   progress: null,
   summary: null,
 
@@ -535,6 +552,13 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
         ignoreAudioLoops: wsCfg?.ignoreAudioLoops ?? curSettings.ignoreAudioLoops,
         stageLocallyIfNetworkDrive: wsCfg?.stageLocallyIfNetworkDrive ?? curSettings.stageLocallyIfNetworkDrive,
         includeLooseAudio: wsCfg?.includeLooseAudio ?? curSettings.includeLooseAudio,
+        decodeUsmVideo: wsCfg?.decodeUsmVideo ?? curSettings.decodeUsmVideo,
+        usmOutputFormat:
+          wsCfg?.usmOutputFormat === 'mp4' || wsCfg?.usmOutputFormat === 'webm' || wsCfg?.usmOutputFormat === 'auto'
+            ? wsCfg.usmOutputFormat
+            : curSettings.usmOutputFormat,
+        includeLooseVideo: wsCfg?.includeLooseVideo ?? curSettings.includeLooseVideo,
+        usmDecryptKey: wsCfg?.usmDecryptKey !== undefined ? wsCfg.usmDecryptKey : curSettings.usmDecryptKey,
         autoResolveSingleBundleDeps: wsCfg?.autoResolveSingleBundleDeps ?? curSettings.autoResolveSingleBundleDeps,
         lastWorkspaceDir: ws.rootDir,
         lastOutputDir: ws.outputDir,
@@ -1098,7 +1122,15 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
     }
 
     const kindLabel =
-      kind === 'folder' ? '文件夹' : kind === 'zip' ? 'ZIP 压缩包' : kind === 'audio' ? 'Wwise 音频文件' : '单个 Bundle 文件';
+      kind === 'folder'
+        ? '文件夹'
+        : kind === 'zip'
+          ? 'ZIP 压缩包'
+          : kind === 'audio'
+            ? 'Wwise 音频文件'
+            : kind === 'video'
+              ? 'CRI USM 视频文件'
+              : '单个 Bundle 文件';
     get().appendLog('info', 'Input', `Opened ${kindLabel}: ${resolvedPath}`);
 
     const shouldScan = opts.autoScan ?? get().autoScanOnSelect;
@@ -1193,7 +1225,7 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
       eventsBound = true;
       bridge.on('progress', (d) => {
         const ev = d as UnpackProgressEvent;
-        if (get().unpacking || get().scanning || get().decodingAudio) {
+        if (get().unpacking || get().scanning || get().decodingAudio || get().decodingVideo) {
           set({ progress: ev });
         }
       });
@@ -1299,7 +1331,7 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
     }
   },
 
-  refreshEnv: async (overridePy, overrideUseSys) => {
+  refreshEnv: async (overridePy, overrideUseSys, overrideFfmpeg) => {
     if (!bridge.isHosted) return;
     set({ envLoading: true });
     try {
@@ -1308,6 +1340,7 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
         bridge.call<EnvStatus>('env.inspect', {
           customPythonPath: overridePy !== undefined ? overridePy : st.customPythonPath,
           useSystemDirectly: overrideUseSys !== undefined ? overrideUseSys : st.useSystemPythonDirectly,
+          customFfmpegPath: overrideFfmpeg !== undefined ? overrideFfmpeg : st.customFfmpegPath,
         }),
         bridge.call<DecryptPluginInfo[]>('plugins.list'),
       ]);
@@ -1316,7 +1349,10 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
         plugins,
         selectedSystemPy: cur.selectedSystemPy || env.selectedSystemPython?.executablePath || '',
       }));
-      get().appendLog(env.readyToUnpack ? 'ok' : 'warn', 'Runtime', env.statusMessage);
+      const ffHint = env.ffmpegReady
+        ? ` | FFmpeg ${env.ffmpegVersion ?? 'OK'}${env.ffprobeReady ? ' + FFprobe' : ''}`
+        : ' | FFmpeg 未检测到';
+      get().appendLog(env.readyToUnpack ? 'ok' : 'warn', 'Runtime', `${env.statusMessage}${ffHint}`);
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       get().appendLog('err', 'Runtime', msg);
@@ -1414,6 +1450,7 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
         inspectorTarget: 'bundle',
       });
 
+      const looseVideoCount = scan.looseVideoCount ?? 0;
       const kind: RecentInputEntry['kind'] =
         meta?.kind && meta.kind !== 'unknown'
           ? meta.kind
@@ -1421,7 +1458,9 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
             ? 'zip'
             : scan.looseAudioCount > 0 && scan.totalBundles === 0
               ? 'audio'
-              : 'folder';
+              : looseVideoCount > 0 && scan.totalBundles === 0
+                ? 'video'
+                : 'folder';
       const nextRecents = upsertRecent(get().settings.recentInputs, {
         path: scan.inputPath,
         kind,
@@ -1432,17 +1471,19 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
       get().patchSettings({ lastInputPath: scan.inputPath, lastOutputDir: nextOut, recentInputs: nextRecents });
 
       get().appendLog(
-        scan.totalBundles > 0 || scan.looseAudioCount > 0 ? 'ok' : 'warn',
+        scan.totalBundles > 0 || scan.looseAudioCount > 0 || looseVideoCount > 0 ? 'ok' : 'warn',
         'Scanner',
-        `Indexed ${scan.totalBundles} bundles (${(scan.totalBundleBytes / 1048576).toFixed(1)} MB), obfuscated=${scan.obfuscatedBundleCount}, chained=${scan.chainedBundleCount}, looseAudio=${scan.looseAudioCount} in ${scan.scanElapsedSeconds}s.`
+        `Indexed ${scan.totalBundles} bundles (${(scan.totalBundleBytes / 1048576).toFixed(1)} MB), obfuscated=${scan.obfuscatedBundleCount}, chained=${scan.chainedBundleCount}, looseAudio=${scan.looseAudioCount}, looseVideo=${looseVideoCount} in ${scan.scanElapsedSeconds}s.`
       );
       if (scan.driveWarning) get().appendLog('warn', 'Scanner', scan.driveWarning);
       for (const w of scan.warnings.slice(0, 5)) {
         get().appendLog('warn', 'Scanner', w);
       }
 
-      if (scan.totalBundles === 0 && scan.looseAudioCount === 0) {
-        toast.warning(scan.warnings[0] ?? '未在所选路径中发现 Unity AssetBundle 或 Wwise 音频文件');
+      if (scan.totalBundles === 0 && scan.looseAudioCount === 0 && looseVideoCount === 0) {
+        toast.warning(scan.warnings[0] ?? '未在所选路径中发现 Unity AssetBundle、Wwise 音频或 CRI USM 视频文件');
+      } else if (scan.totalBundles === 0 && looseVideoCount > 0 && scan.looseAudioCount === 0) {
+        toast.success(`扫描完成：发现 ${looseVideoCount} 个 CRI USM 视频文件`);
       } else if (scan.totalBundles === 0 && scan.looseAudioCount > 0) {
         toast.success(`扫描完成：发现 ${scan.looseAudioCount} 个 Wwise 音频文件`);
       } else {
@@ -1487,6 +1528,11 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
         ignoreAudioLoops: settings.ignoreAudioLoops,
         stageLocallyIfNetworkDrive: settings.stageLocallyIfNetworkDrive,
         includeLooseAudio: settings.includeLooseAudio,
+        decodeUsmVideo: settings.decodeUsmVideo,
+        usmOutputFormat: settings.usmOutputFormat,
+        includeLooseVideo: settings.includeLooseVideo,
+        usmDecryptKey: settings.usmDecryptKey || null,
+        customFfmpegPath: settings.customFfmpegPath || null,
         autoResolveSingleBundleDeps: settings.autoResolveSingleBundleDeps,
         cacheDir: workspace?.cacheDir ?? null,
         decryptPluginPath: decryptPluginPath || null,
@@ -1515,6 +1561,9 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
         missingExternalCabCount: rawSummary?.missingExternalCabCount ?? 0,
         missingCabSummary: rawSummary?.missingCabSummary ?? [],
         exportTypesUsed: rawSummary?.exportTypesUsed ?? effectiveExportTypes,
+        videosDecoded: rawSummary?.videosDecoded ?? 0,
+        videosFailed: rawSummary?.videosFailed ?? 0,
+        videoTracks: rawSummary?.videoTracks ?? [],
       };
 
       set({ summary, browserDir: summary.outputDir, progress: null });
@@ -1536,7 +1585,7 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
         get().appendLog(
           summary.errorCount === 0 && totalExported > 0 ? 'ok' : 'warn',
           'Unpack',
-          `Completed in ${summary.elapsedSeconds}s | bundles=${summary.bundlesProcessed}/${summary.bundlesTotal} | chained=${summary.chainedBundlesResolved} | missingCabs=${summary.missingExternalCabCount ?? 0} | exported=${totalExported} | audio=${summary.audioTracksDecoded} | errors=${summary.errorCount}`
+          `Completed in ${summary.elapsedSeconds}s | bundles=${summary.bundlesProcessed}/${summary.bundlesTotal} | chained=${summary.chainedBundlesResolved} | missingCabs=${summary.missingExternalCabCount ?? 0} | exported=${totalExported} | audio=${summary.audioTracksDecoded} | video=${summary.videosDecoded ?? 0} | errors=${summary.errorCount}`
         );
         if (summary.errorCount > 0) {
           toast.warning(`解包完成，存在 ${summary.errorCount} 条错误（见问题诊断面板）`);
@@ -1576,8 +1625,8 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
   decodeAudioFiles: async (relativePaths, opts = {}) => {
     const valid = relativePaths.map((p) => p.trim()).filter(Boolean);
     if (valid.length === 0 || !bridge.isHosted) return;
-    const { browserDir, outputDir, settings, scanning, unpacking, decodingAudio } = get();
-    if (scanning || unpacking || decodingAudio) {
+    const { browserDir, outputDir, settings, scanning, unpacking, decodingAudio, decodingVideo } = get();
+    if (scanning || unpacking || decodingAudio || decodingVideo) {
       toast.warning('当前已有任务正在执行，请等待完成或先停止。');
       return;
     }
@@ -1662,6 +1711,99 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
       toast.error(msg);
     } finally {
       set({ decodingAudio: false, progress: null });
+    }
+  },
+
+  decodeUsmFiles: async (relativePaths, opts = {}) => {
+    const valid = relativePaths.map((p) => p.trim()).filter(Boolean);
+    if (valid.length === 0 || !bridge.isHosted) return;
+    const { browserDir, outputDir, settings, scanning, unpacking, decodingAudio, decodingVideo } = get();
+    if (scanning || unpacking || decodingAudio || decodingVideo) {
+      toast.warning('当前已有任务正在执行，请等待完成或先停止。');
+      return;
+    }
+
+    const targetOut = (opts.outputDir ?? browserDir ?? outputDir).trim();
+    const targetSource = (opts.sourceDir ?? targetOut).trim();
+    if (!targetOut || !targetSource) {
+      toast.error('请先指定有效的输出目录');
+      return;
+    }
+
+    const fmt = opts.format ?? settings.usmOutputFormat ?? 'auto';
+
+    set({
+      decodingVideo: true,
+      pendingFocusPanels: ['progress'],
+      progress: {
+        phase: 'video',
+        completed: 0,
+        total: valid.length,
+        exportedFiles: 0,
+        errorCount: 0,
+        elapsedSeconds: 0,
+        currentItem: valid[0],
+        message: `正在准备转码 ${opts.label ?? `${valid.length} 个 CRI USM 视频`} (${fmt.toUpperCase()})...`,
+        activeWorkers: 1,
+        activeItems: valid.slice(0, 4),
+      },
+    });
+    get().appendLog('info', 'Video', `Transcoding ${valid.length} CRI USM file(s) (${fmt}) -> ${targetOut}\\VideoClip\\Decoded`);
+
+    try {
+      const res = await bridge.call<VideoDecodeResult>('video.decode', {
+        outputDir: targetOut,
+        sourceDir: targetSource,
+        relativePaths: valid,
+        outputFormat: fmt,
+        decryptKey: settings.usmDecryptKey || null,
+        customFfmpegPath: settings.customFfmpegPath || null,
+      });
+
+      set({ browserDir: targetOut });
+      await get().refreshBrowser();
+
+      if (res.cancelled) {
+        get().appendLog('warn', 'Video', `USM transcode cancelled after ${res.elapsedSeconds}s.`);
+        toast.info('已停止 CRI USM 转码');
+        return;
+      }
+
+      get().appendLog(
+        res.failed === 0 ? 'ok' : 'warn',
+        'Video',
+        `Transcoded ${res.decodedOk} video(s) (failed=${res.failed}) in ${res.elapsedSeconds}s -> ${res.outputFolder}`
+      );
+
+      if (res.failed === 0 && res.decodedOk > 0) {
+        toast.success(`USM 视频转码完成：成功导出 ${res.decodedOk} 个视频到 VideoClip/Decoded（${res.elapsedSeconds}s）`);
+      } else if (res.decodedOk > 0) {
+        toast.warning(`USM 视频转码完成：成功 ${res.decodedOk} 个，失败 ${res.failed} 个`);
+      } else {
+        const firstErr = res.tracks.find((t) => !t.success)?.error;
+        toast.error(firstErr ? `USM 转码失败：${firstErr}` : 'USM 视频转码失败，请查看输出日志');
+      }
+
+      const firstOk = res.tracks.find((t) => t.success);
+      if (firstOk) {
+        const refreshed = get().browserFiles;
+        const matched = refreshed.find(
+          (f) => f.relativePath.toLowerCase() === firstOk.outputRelativePath.toLowerCase()
+        );
+        if (res.decodedOk === 1 && matched) {
+          get().selectFile(matched, true);
+        } else {
+          const idx = firstOk.outputRelativePath.lastIndexOf('/');
+          const decodedFolder = idx > 0 ? firstOk.outputRelativePath.slice(0, idx) : 'VideoClip/Decoded';
+          get().selectOutputFolder(decodedFolder);
+        }
+      }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      get().appendLog('err', 'Video', msg);
+      toast.error(msg);
+    } finally {
+      set({ decodingVideo: false, progress: null });
     }
   },
 

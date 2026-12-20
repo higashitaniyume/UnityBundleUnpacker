@@ -39,6 +39,7 @@ export function AboutDialog({ open, onClose }: AboutDialogProps) {
       `WebView2: ${info?.webView2Version ?? '-'}`,
       `Python: ${env?.activePythonPath ?? 'N/A'} (UnityPy ${env?.unityPyVersion ?? 'N/A'})`,
       `vgmstream: ${env?.vgmstreamReady ? env.vgmstreamPath : 'Not Ready'}`,
+      `FFmpeg: ${env?.ffmpegReady ? `${env.ffmpegVersion ?? 'OK'} (${env.ffmpegPath ?? ''})` : 'Not Ready'}${env?.ffprobeReady ? ' + FFprobe' : ''}`,
       `Workspace: ${workspace?.rootDir ?? '(None)'}`,
     ];
     navigator.clipboard?.writeText(lines.join('\n')).then(() => toast.success('已复制运行环境诊断信息'));
@@ -73,7 +74,7 @@ export function AboutDialog({ open, onClose }: AboutDialogProps) {
               )}
             </div>
             <p className="m-0 text-[11.5px] text-muted-foreground leading-relaxed">
-              支持递归目录、单包、ZIP 与 Wwise 音频（.bnk / .pck / .wem）解包，具备混淆头剥离、跨包 CAB 链式依赖还原、SpriteDicing 加速与 WAV 批量转码。
+              支持递归目录、单包、ZIP、Wwise 音频（.bnk / .pck / .wem）与 CRIWARE USM 视频（.usm）解包，具备混淆头剥离、跨包 CAB 链式依赖还原、SpriteDicing 加速与 WAV / MP4 / 透明 WebM 批量转码。
             </p>
           </div>
         </div>
@@ -99,6 +100,16 @@ export function AboutDialog({ open, onClose }: AboutDialogProps) {
             <InfoRow
               label="Wwise 解码引擎"
               value={env?.vgmstreamReady ? `vgmstream-cli (${env.vgmstreamPath ?? 'OK'})` : '未检测到'}
+            />
+            <InfoRow
+              label="FFmpeg / FFprobe"
+              value={
+                env?.ffmpegReady
+                  ? `FFmpeg ${env.ffmpegVersion ?? 'OK'}${env.ffprobeReady ? ' + FFprobe' : ''} (${env.ffmpegPath ?? ''})`
+                  : info?.ffmpegReady
+                    ? `FFmpeg ${info.ffmpegVersion ?? 'OK'}${info.ffprobeReady ? ' + FFprobe' : ''}`
+                    : '未检测到（可选，用于 CRI USM 转码）'
+              }
             />
             <InfoRow label="开源许可证" value={`${info?.license ?? 'MIT'} License`} />
           </div>

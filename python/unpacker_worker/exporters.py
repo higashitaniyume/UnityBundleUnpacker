@@ -34,6 +34,59 @@ _UNITY_TYPE_TO_EXPORT_KEY = {
 }
 
 
+def _extract_crid_bytes(val) -> bytes | None:
+    """Returns raw bytes if val starts with CRIWARE USM 'CRID' magic (0x43 0x52 0x49 0x44)."""
+    if isinstance(val, (bytes, bytearray, memoryview)):
+        if len(val) >= 32 and bytes(val[:4]) == b"CRID":
+            return bytes(val)
+        return None
+    if isinstance(val, list) and len(val) >= 32:
+        if val[0] == 67 and val[1] == 82 and val[2] == 73 and val[3] == 68:
+            try:
+                return bytes(val)
+            except (TypeError, ValueError):
+                return None
+    return None
+
+
+def _find_crid_bytes_in_typetree(tree: dict) -> bytes | None:
+    """Inspects MonoBehaviour typetree for CRIWARE CriManaUsmAsset / serialized CRID byte buffers."""
+    if not isinstance(tree, dict):
+        return None
+
+    refs = tree.get("references")
+    if isinstance(refs, dict):
+        ref_ids = refs.get("RefIds")
+        if isinstance(ref_ids, list):
+            for ref in ref_ids:
+                if not isinstance(ref, dict):
+                    continue
+                rdata = ref.get("data")
+                if isinstance(rdata, dict):
+                    for key in ("data", "RawData", "rawData", "bytes", "m_Data"):
+                        hit = _extract_crid_bytes(rdata.get(key))
+                        if hit is not None:
+                            return hit
+
+    for key in ("RawData", "rawData", "data", "bytes", "usmData", "m_Data"):
+        hit = _extract_crid_bytes(tree.get(key))
+        if hit is not None:
+            return hit
+
+    return None
+
+
+def _strip_usm_suffix(name: str) -> str:
+    lower = name.lower()
+    if lower.endswith(".usm.bytes"):
+        return name[:-10] or name
+    if lower.endswith(".usm"):
+        return name[:-4] or name
+    if lower.endswith(".bytes"):
+        return name[:-6] or name
+    return name
+
+
 def handle_unpack_job(job: dict, on_progress: Callable[[dict], None] | None = None) -> dict:
     job_id = job["jobId"]
     bundle_path = job["bundlePath"]
@@ -52,6 +105,7 @@ def handle_unpack_job(job: dict, on_progress: Callable[[dict], None] | None = No
     skipped: dict[str, int] = {}
     object_types: dict[str, int] = {}
     extracted_banks: list[str] = []
+    extracted_usms: list[str] = []
     exported_files: list[str] = []
     exported_files_truncated = False
     output_dirs: list[str] = []
@@ -177,12 +231,15 @@ def handle_unpack_job(job: dict, on_progress: Callable[[dict], None] | None = No
             elif tname == "MonoBehaviour":
                 try:
                     tree = o.read_typetree()
+                    handled_mb = False
                     if "sprites" in tree and "textures" in tree and isinstance(tree.get("sprites"), list):
                         atlas_name = tree.get("m_Name") or f"atlas_{o.path_id}"
                         for sp_ptr in tree["sprites"]:
                             if isinstance(sp_ptr, dict) and sp_ptr.get("m_FileID", 0) == 0:
                                 diced_sprite_atlas_map[sp_ptr["m_PathID"]] = atlas_name
-                    elif "Audio" in export_types and "RawData" in tree and isinstance(tree["RawData"], (list, bytes, bytearray)):
+                        handled_mb = True
+
+                    if not handled_mb and "Audio" in export_types and "RawData" in tree and isinstance(tree["RawData"], (list, bytes, bytearray)):
                         raw_data = bytes(tree["RawData"]) if isinstance(tree["RawData"], list) else bytes(tree["RawData"])
                         if raw_data.startswith(b"BKHD"):
                             bnk_name = sanitize_segment(tree.get("m_Name") or f"bank_{o.path_id}")
@@ -206,6 +263,26 @@ def handle_unpack_job(job: dict, on_progress: Callable[[dict], None] | None = No
                                     indent=2,
                                 ).encode("utf-8")
                                 saved_bnk.with_suffix(".events.json").write_bytes(ev_json)
+                            handled_mb = True
+
+                    if not handled_mb and "VideoClip" in export_types:
+                        crid_bytes = _find_crid_bytes_in_typetree(tree)
+                        if crid_bytes is not None:
+                            raw_name = tree.get("m_Name") or f"usm_{o.path_id}"
+                            usm_stem = sanitize_segment(_strip_usm_suffix(raw_name))
+                            usm_target = out_root / "VideoClip" / "CRI_USM" / f"{usm_stem}.usm"
+                            saved_usm = write_bytes_atomic_unique(usm_target, o.path_id, crid_bytes)
+                            extracted_usms.append(str(saved_usm))
+                            track_output(saved_usm)
+                            inc(exported, "CriUsm(.usm)")
+                            emit_progress(
+                                "scan",
+                                scan_idx,
+                                total_primary_objects,
+                                saved_usm.name,
+                                f"已提取 CRI USM 视频: {saved_usm.name}",
+                                force=True,
+                            )
                 except Exception:
                     pass
             if scan_idx % 200 == 0:
@@ -223,6 +300,7 @@ def handle_unpack_job(job: dict, on_progress: Callable[[dict], None] | None = No
         export_targets = [
             o for o in primary_objects
             if _UNITY_TYPE_TO_EXPORT_KEY.get(o.type.name) in export_types
+            or (o.type.name == "TextAsset" and "VideoClip" in export_types)
         ]
         export_total = len(export_targets)
         if export_total > 0:
@@ -305,30 +383,48 @@ def handle_unpack_job(job: dict, on_progress: Callable[[dict], None] | None = No
                     raw_vid = bytes(buf[ext_res.m_Offset : ext_res.m_Offset + ext_res.m_Size])
                     ext = detect_video_ext(getattr(vc, "m_OriginalPath", ""), raw_vid)
                     v_name = sanitize_segment(vc.m_Name or bundle_group.split("/")[-1] or f"video_{o.path_id}")
-                    target = out_root / "VideoClip" / f"{v_name}{ext}"
-                    saved = write_bytes_atomic_unique(target, o.path_id, raw_vid)
-                    track_output(saved)
-                    inc(exported, f"VideoClip({ext})")
-                    last_asset_label = f"VideoClip: {saved.name}"
+                    if ext == ".usm":
+                        usm_stem = sanitize_segment(_strip_usm_suffix(v_name))
+                        target = out_root / "VideoClip" / "CRI_USM" / f"{usm_stem}.usm"
+                        saved = write_bytes_atomic_unique(target, o.path_id, raw_vid)
+                        extracted_usms.append(str(saved))
+                        track_output(saved)
+                        inc(exported, "CriUsm(.usm)")
+                        last_asset_label = f"CriUsm: {saved.name}"
+                    else:
+                        target = out_root / "VideoClip" / f"{v_name}{ext}"
+                        saved = write_bytes_atomic_unique(target, o.path_id, raw_vid)
+                        track_output(saved)
+                        inc(exported, f"VideoClip({ext})")
+                        last_asset_label = f"VideoClip: {saved.name}"
 
-                elif tname == "TextAsset" and "TextAsset" in export_types:
+                elif tname == "TextAsset":
                     ta = o.read()
                     raw_bytes = ta.m_Script.encode("utf-8", "surrogateescape")
                     t_name = sanitize_segment(ta.m_Name or f"text_{o.path_id}")
-                    ext = detect_text_ext(t_name, raw_bytes)
-                    if raw_bytes.startswith(b"FGUI") or t_name.endswith("_fui"):
-                        sub = Path("FGUI")
-                    elif bundle_group == "Configs":
-                        sub = Path("Configs")
-                    elif text_count == 1 and len(cat_entries) == 1 and cat_entries[0].get("resourceType") == "UnityEngine.TextAsset":
-                        sub = Path(".")
-                    else:
-                        sub = Path("_other") / bundle_group_rel
-                    target = out_root / "TextAsset" / sub / f"{t_name}{ext}"
-                    saved = write_bytes_atomic_unique(target, o.path_id, raw_bytes)
-                    track_output(saved)
-                    inc(exported, f"TextAsset({ext or Path(t_name).suffix or '.raw'})")
-                    last_asset_label = f"TextAsset: {saved.name}"
+                    if "VideoClip" in export_types and len(raw_bytes) >= 32 and raw_bytes.startswith(b"CRID"):
+                        usm_stem = sanitize_segment(_strip_usm_suffix(t_name))
+                        target = out_root / "VideoClip" / "CRI_USM" / f"{usm_stem}.usm"
+                        saved = write_bytes_atomic_unique(target, o.path_id, raw_bytes)
+                        extracted_usms.append(str(saved))
+                        track_output(saved)
+                        inc(exported, "CriUsm(.usm)")
+                        last_asset_label = f"CriUsm: {saved.name}"
+                    elif "TextAsset" in export_types:
+                        ext = detect_text_ext(t_name, raw_bytes)
+                        if raw_bytes.startswith(b"FGUI") or t_name.endswith("_fui"):
+                            sub = Path("FGUI")
+                        elif bundle_group == "Configs":
+                            sub = Path("Configs")
+                        elif text_count == 1 and len(cat_entries) == 1 and cat_entries[0].get("resourceType") == "UnityEngine.TextAsset":
+                            sub = Path(".")
+                        else:
+                            sub = Path("_other") / bundle_group_rel
+                        target = out_root / "TextAsset" / sub / f"{t_name}{ext}"
+                        saved = write_bytes_atomic_unique(target, o.path_id, raw_bytes)
+                        track_output(saved)
+                        inc(exported, f"TextAsset({ext or Path(t_name).suffix or '.raw'})")
+                        last_asset_label = f"TextAsset: {saved.name}"
 
                 elif tname == "AudioClip" and "Audio" in export_types:
                     ac = o.read()
@@ -431,6 +527,7 @@ def handle_unpack_job(job: dict, on_progress: Callable[[dict], None] | None = No
         "skipped": skipped,
         "objectTypes": object_types,
         "extractedBanks": extracted_banks,
+        "extractedUsms": extracted_usms,
         "exportedFiles": exported_files,
         "outputDirs": output_dirs,
         "exportedFilesTruncated": exported_files_truncated,
