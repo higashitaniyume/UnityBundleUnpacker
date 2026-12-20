@@ -1,11 +1,16 @@
 using System.Diagnostics;
 using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using System.Windows;
 using Microsoft.Extensions.Logging;
+using Microsoft.Web.WebView2.Core;
 using UnityBundleUnpacker.Core.Abstractions;
 using UnityBundleUnpacker.Core.Models;
 using UnityBundleUnpacker.Core.Settings;
+using UnityBundleUnpacker.Core.Workspace;
 
 namespace UnityBundleUnpacker.App.Services;
 
@@ -26,12 +31,14 @@ public sealed class WebViewRpcDispatcher
     private readonly IWwiseAudioService _audioService;
     private readonly IAssetBrowserService _browser;
     private readonly ISettingsStore _settingsStore;
+    private readonly IWorkspaceService _workspaceService;
     private readonly VirtualHostResourceHandler _resourceHandler;
     private readonly NativeDialogService _dialogs;
     private readonly AppLaunchContext _launchContext;
     private readonly ILogger<WebViewRpcDispatcher> _logger;
 
     private ScanResult? _lastScan;
+    private WorkspaceInfo? _activeWorkspace;
     private CancellationTokenSource? _activeJobCts;
     private long _lastProgressTickMs;
     private string? _lastProgressPhase;
@@ -43,6 +50,7 @@ public sealed class WebViewRpcDispatcher
         IWwiseAudioService audioService,
         IAssetBrowserService browser,
         ISettingsStore settingsStore,
+        IWorkspaceService workspaceService,
         VirtualHostResourceHandler resourceHandler,
         NativeDialogService dialogs,
         AppLaunchContext launchContext,
@@ -54,6 +62,7 @@ public sealed class WebViewRpcDispatcher
         _audioService = audioService;
         _browser = browser;
         _settingsStore = settingsStore;
+        _workspaceService = workspaceService;
         _resourceHandler = resourceHandler;
         _dialogs = dialogs;
         _launchContext = launchContext;
@@ -95,8 +104,17 @@ public sealed class WebViewRpcDispatcher
                 "app.getLaunchContext" => new
                 {
                     initialInputPath = _launchContext.InitialInputPath,
+                    initialWorkspacePath = _launchContext.InitialWorkspacePath,
                     initialView = Environment.GetEnvironmentVariable("UNPACKER_INITIAL_VIEW")
                 },
+                "app.getAboutInfo" => await GetAboutInfoAsync(),
+                "workspace.inspectDir" => _workspaceService.InspectDirectory(GetString(param, "path") ?? ""),
+                "workspace.create" => CreateWorkspace(param),
+                "workspace.open" => OpenWorkspace(param),
+                "workspace.close" => CloseWorkspace(),
+                "workspace.save" => SaveWorkspaceState(param),
+                "workspace.listLogs" => ListWorkspaceLogs(param),
+                "workspace.clearCache" => ClearWorkspaceCache(param),
                 "window.getState" => GetWindowState(owner),
                 "window.minimize" => MinimizeWindow(owner),
                 "window.toggleMaximize" => ToggleMaximizeWindow(owner),
@@ -203,6 +221,12 @@ public sealed class WebViewRpcDispatcher
             throw new InvalidOperationException("请指定输出目录。");
 
         _resourceHandler.PreviewRoot = opts.OutputDir;
+        var activeWs = _activeWorkspace;
+        if (activeWs is not null && string.IsNullOrWhiteSpace(opts.CacheDir))
+        {
+            opts.CacheDir = activeWs.CacheDir;
+        }
+
         var cts = new CancellationTokenSource();
         if (Interlocked.CompareExchange(ref _activeJobCts, cts, null) is not null)
         {
@@ -211,14 +235,73 @@ public sealed class WebViewRpcDispatcher
         }
         var ct = cts.Token;
 
+        StreamWriter? logWriter = null;
+        string? logFilePath = null;
+        var logLock = new Lock();
+        if (activeWs is not null)
+        {
+            try
+            {
+                logWriter = _workspaceService.CreateTaskLogWriter(activeWs.LogsDir, "unpack", out logFilePath);
+                logWriter.WriteLine($"# UnityBundleUnpacker Task Log | {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
+                logWriter.WriteLine($"# Workspace: {activeWs.RootDir}");
+                logWriter.WriteLine($"# Input: {opts.InputPath}");
+                logWriter.WriteLine($"# Output: {opts.OutputDir}");
+                logWriter.WriteLine();
+            }
+            catch
+            {
+                logWriter?.Dispose();
+                logWriter = null;
+            }
+        }
+
+        void EmitAndPersistLog(UnpackLogEvent log)
+        {
+            emitEvent("log", log);
+            if (logWriter is not null)
+            {
+                lock (logLock)
+                {
+                    try { logWriter.WriteLine($"[{DateTime.Now:HH:mm:ss}] [{log.Level.ToUpperInvariant()}] [{log.Source}] {log.Message}"); }
+                    catch { }
+                }
+            }
+        }
+
         try
         {
-            return await _orchestrator.RunAsync(
+            var summary = await _orchestrator.RunAsync(
                 opts,
                 _lastScan,
                 ev => EmitThrottledProgress(ev, emitEvent),
                 ct,
-                log => emitEvent("log", log));
+                EmitAndPersistLog);
+
+            if (activeWs is not null)
+            {
+                try
+                {
+                    int exportedTotal = summary.ExportedCounts.Values.Sum();
+                    activeWs.Manifest.InputPath = opts.InputPath;
+                    activeWs.Manifest.LastRun = new WorkspaceLastRunSnapshot(
+                        CompletedUtc: DateTime.UtcNow.ToString("O"),
+                        TaskKind: "unpack",
+                        Cancelled: summary.Cancelled,
+                        ElapsedSeconds: summary.ElapsedSeconds,
+                        BundlesProcessed: summary.BundlesProcessed,
+                        BundlesTotal: summary.BundlesTotal,
+                        ExportedTotal: exportedTotal,
+                        AudioDecoded: summary.AudioTracksDecoded,
+                        ErrorCount: summary.ErrorCount,
+                        LogFileName: logFilePath is not null ? Path.GetFileName(logFilePath) : null
+                    );
+                    _workspaceService.SaveManifest(activeWs);
+                }
+                catch { }
+            }
+
+            return summary;
         }
         catch (OperationCanceledException)
         {
@@ -243,6 +326,14 @@ public sealed class WebViewRpcDispatcher
         }
         finally
         {
+            if (logWriter is not null)
+            {
+                lock (logLock)
+                {
+                    try { logWriter.Dispose(); } catch { }
+                    logWriter = null;
+                }
+            }
             var prev = Interlocked.Exchange(ref _activeJobCts, null);
             prev?.Dispose();
         }
@@ -326,6 +417,39 @@ public sealed class WebViewRpcDispatcher
 
         var sw = Stopwatch.StartNew();
         _resourceHandler.PreviewRoot = outputDir;
+        var activeWs = _activeWorkspace;
+        StreamWriter? logWriter = null;
+        string? logFilePath = null;
+        var logLock = new Lock();
+        if (activeWs is not null)
+        {
+            try
+            {
+                logWriter = _workspaceService.CreateTaskLogWriter(activeWs.LogsDir, "audio_decode", out logFilePath);
+                logWriter.WriteLine($"# UnityBundleUnpacker Wwise Decode Log | {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
+                logWriter.WriteLine($"# Output: {outputDir}");
+                logWriter.WriteLine();
+            }
+            catch
+            {
+                logWriter?.Dispose();
+                logWriter = null;
+            }
+        }
+
+        void EmitAndPersistAudioLog(UnpackLogEvent log)
+        {
+            emitEvent("log", log);
+            if (logWriter is not null)
+            {
+                lock (logLock)
+                {
+                    try { logWriter.WriteLine($"[{DateTime.Now:HH:mm:ss}] [{log.Level.ToUpperInvariant()}] [{log.Source}] {log.Message}"); }
+                    catch { }
+                }
+            }
+        }
+
         try
         {
             var tracks = await _audioService.DecodeAllAsync(
@@ -337,7 +461,7 @@ public sealed class WebViewRpcDispatcher
                 Math.Clamp(Environment.ProcessorCount, 2, 8),
                 ev => EmitThrottledProgress(ev, emitEvent),
                 cts.Token,
-                log => emitEvent("log", log));
+                EmitAndPersistAudioLog);
 
             sw.Stop();
             int decodedOk = tracks.Count(t => t.Success);
@@ -353,7 +477,8 @@ public sealed class WebViewRpcDispatcher
                 decodedOk,
                 failed,
                 outputFolder = "Audio/Decoded",
-                tracks
+                tracks,
+                logFileName = logFilePath is not null ? Path.GetFileName(logFilePath) : null
             };
         }
         catch (OperationCanceledException)
@@ -374,6 +499,14 @@ public sealed class WebViewRpcDispatcher
         }
         finally
         {
+            if (logWriter is not null)
+            {
+                lock (logLock)
+                {
+                    try { logWriter.Dispose(); } catch { }
+                    logWriter = null;
+                }
+            }
             var prev = Interlocked.Exchange(ref _activeJobCts, null);
             prev?.Dispose();
         }
@@ -478,7 +611,118 @@ public sealed class WebViewRpcDispatcher
         return new { ok = true };
     }
 
-    private static object InspectPath(JsonElement param)
+    private async Task<object> GetAboutInfoAsync()
+    {
+        var asm = Assembly.GetExecutingAssembly();
+        string rawVer = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+            ?? asm.GetName().Version?.ToString(3)
+            ?? "1.0.0";
+        string version = rawVer.Split('+')[0];
+
+        string? webView2Version = null;
+        try { webView2Version = CoreWebView2Environment.GetAvailableBrowserVersionString(); } catch { }
+
+        var env = await _envService.InspectAsync();
+        string edition = env.BundledPythonReady ? "全自包含版 (Full Self-Contained)" : "依赖框架版 (Framework-Dependent)";
+
+        string notices = "";
+        string[] noticeCandidates =
+        [
+            Path.Combine(AppContext.BaseDirectory, "THIRD_PARTY_NOTICES.txt"),
+            Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "THIRD_PARTY_NOTICES.txt"))
+        ];
+        foreach (string p in noticeCandidates)
+        {
+            if (File.Exists(p))
+            {
+                try { notices = File.ReadAllText(p, Encoding.UTF8); break; } catch { }
+            }
+        }
+
+        return new
+        {
+            appName = "UnityBundleUnpacker",
+            version,
+            edition,
+            dotnetVersion = RuntimeInformation.FrameworkDescription,
+            osVersion = RuntimeInformation.OSDescription,
+            architecture = RuntimeInformation.ProcessArchitecture.ToString(),
+            webView2Version = webView2Version ?? "Unknown",
+            baseDirectory = AppContext.BaseDirectory,
+            appDataRoot = _envService.AppDataRoot,
+            repositoryUrl = "https://github.com/higashitaniyume/UnityBundleUnpacker",
+            releasesUrl = "https://github.com/higashitaniyume/UnityBundleUnpacker/releases",
+            license = "MIT",
+            thirdPartyNotices = notices
+        };
+    }
+
+    private WorkspaceInfo CreateWorkspace(JsonElement param)
+    {
+        string targetDir = GetString(param, "targetDir") ?? "";
+        string? name = GetString(param, "name");
+        string? subfolderName = GetString(param, "subfolderName");
+        WorkspaceUnpackConfig? config = null;
+        if (param.ValueKind == JsonValueKind.Object && param.TryGetProperty("config", out var cfgEl) && cfgEl.ValueKind == JsonValueKind.Object)
+        {
+            config = JsonSerializer.Deserialize<WorkspaceUnpackConfig>(cfgEl.GetRawText(), JsonOpts);
+        }
+        var ws = _workspaceService.Create(targetDir, name, subfolderName, config);
+        _activeWorkspace = ws;
+        _lastScan = null;
+        _resourceHandler.PreviewRoot = ws.OutputDir;
+        return ws;
+    }
+
+    private WorkspaceInfo OpenWorkspace(JsonElement param)
+    {
+        string path = GetString(param, "path") ?? "";
+        var ws = _workspaceService.Open(path);
+        _activeWorkspace = ws;
+        _lastScan = null;
+        _resourceHandler.PreviewRoot = ws.OutputDir;
+        return ws;
+    }
+
+    private object CloseWorkspace()
+    {
+        _activeWorkspace = null;
+        _lastScan = null;
+        return new { closed = true };
+    }
+
+    private WorkspaceInfo SaveWorkspaceState(JsonElement param)
+    {
+        var ws = _activeWorkspace ?? throw new InvalidOperationException("当前没有已打开的工作区。");
+        if (param.ValueKind == JsonValueKind.Object)
+        {
+            if (param.TryGetProperty("name", out var nEl) && nEl.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(nEl.GetString()))
+                ws.Manifest.Name = nEl.GetString()!.Trim();
+            if (param.TryGetProperty("inputPath", out var iEl))
+                ws.Manifest.InputPath = iEl.ValueKind == JsonValueKind.String ? iEl.GetString() : null;
+            if (param.TryGetProperty("config", out var cEl) && cEl.ValueKind == JsonValueKind.Object)
+            {
+                var parsed = JsonSerializer.Deserialize<WorkspaceUnpackConfig>(cEl.GetRawText(), JsonOpts);
+                if (parsed is not null) ws.Manifest.Config = parsed;
+            }
+        }
+        return _workspaceService.SaveManifest(ws);
+    }
+
+    private List<WorkspaceLogFileEntry> ListWorkspaceLogs(JsonElement param)
+    {
+        string? logsDir = GetString(param, "logsDir") ?? _activeWorkspace?.LogsDir;
+        return string.IsNullOrWhiteSpace(logsDir) ? [] : _workspaceService.ListLogs(logsDir);
+    }
+
+    private object ClearWorkspaceCache(JsonElement param)
+    {
+        string? cacheDir = GetString(param, "cacheDir") ?? _activeWorkspace?.CacheDir;
+        long freed = string.IsNullOrWhiteSpace(cacheDir) ? 0 : _workspaceService.ClearCache(cacheDir);
+        return new { freedBytes = freed };
+    }
+
+    private object InspectPath(JsonElement param)
     {
         string raw = (GetString(param, "path") ?? "").Trim().Trim('"');
         if (string.IsNullOrWhiteSpace(raw))
@@ -493,12 +737,13 @@ public sealed class WebViewRpcDispatcher
             {
                 string name = Path.GetFileName(full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
                 if (string.IsNullOrEmpty(name)) name = full;
+                bool isWs = _workspaceService.FindManifestInDirectory(full) is not null;
                 return new
                 {
                     exists = true,
                     isDirectory = true,
                     isFile = false,
-                    kind = "folder",
+                    kind = isWs ? "workspace" : "folder",
                     name,
                     parentDir = Path.GetDirectoryName(full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)),
                     sizeBytes = 0L,
@@ -510,12 +755,14 @@ public sealed class WebViewRpcDispatcher
             {
                 var fi = new FileInfo(full);
                 string ext = fi.Extension.ToLowerInvariant();
-                string kind = ext switch
-                {
-                    ".zip" => "zip",
-                    ".bnk" or ".pck" or ".wem" => "audio",
-                    _ => "bundle"
-                };
+                string kind = _workspaceService.IsWorkspaceManifestFile(full)
+                    ? "workspace"
+                    : ext switch
+                    {
+                        ".zip" => "zip",
+                        ".bnk" or ".pck" or ".wem" => "audio",
+                        _ => "bundle"
+                    };
                 return new
                 {
                     exists = true,

@@ -64,12 +64,13 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
             ScanResult scan;
 
             // Handle ZIP or slow network drive local staging seamlessly
+            string stageBase = !string.IsNullOrWhiteSpace(options.CacheDir) ? options.CacheDir : Path.GetTempPath();
             bool isZip = File.Exists(options.InputPath) && options.InputPath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
             var (isNet, _) = Discovery.BundleScanner.CheckSlowDrive(options.InputPath);
 
             if (isZip)
             {
-                stagingDir = Path.Combine(Path.GetTempPath(), $"ubu_stage_{Guid.NewGuid():N}");
+                stagingDir = Path.Combine(stageBase, $"ubu_stage_{Guid.NewGuid():N}");
                 Directory.CreateDirectory(stagingDir);
                 await ExtractZipLocallyAsync(options.InputPath, stagingDir, isNet, onProgress, sw, ct).ConfigureAwait(false);
                 effectiveInput = stagingDir;
@@ -77,7 +78,7 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
             }
             else if (isNet && options.StageLocallyIfNetworkDrive)
             {
-                stagingDir = Path.Combine(Path.GetTempPath(), $"ubu_stage_{Guid.NewGuid():N}");
+                stagingDir = Path.Combine(stageBase, $"ubu_stage_{Guid.NewGuid():N}");
                 Directory.CreateDirectory(stagingDir);
                 if (File.Exists(options.InputPath))
                 {
@@ -98,7 +99,47 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
             }
             _logger.LogInformation("Indexed {Count} bundles ({Chained} chained) from {Input}", scan.TotalBundles, scan.ChainedBundleCount, options.InputPath);
             onLog?.Invoke(new("info", "Index",
-                $"索引就绪: {scan.TotalBundles} 个 Bundle ({scan.TotalBundleBytes / (1024.0 * 1024.0):F1} MB), 链式依赖={scan.ChainedBundleCount}, 混淆头={scan.ObfuscatedBundleCount}, 散装音频={scan.LooseAudioCount}"));
+                $"索引就绪: {scan.TotalBundles} 个 Bundle ({scan.TotalBundleBytes / (1024.0 * 1024.0):F1} MB), 链式依赖={scan.ChainedBundleCount}, 缺失外部CAB={scan.MissingExternalCabCount}, 混淆头={scan.ObfuscatedBundleCount}, 散装音频={scan.LooseAudioCount}"));
+
+            // Auto-resolve sibling chained dependencies when unpacking a single bundle with missing external CABs
+            var bundleById = scan.Bundles.ToDictionary(b => b.Id, b => b, StringComparer.Ordinal);
+            IEnumerable<BundleFileEntry> targetBundles = scan.Bundles;
+
+            if (!isZip &&
+                options.AutoResolveSingleBundleDeps &&
+                options.OnlyBundleIds is null &&
+                File.Exists(options.InputPath) &&
+                scan.Bundles.Count == 1 &&
+                scan.Bundles[0].MissingCabRefs.Count > 0)
+            {
+                string singleFull = Path.GetFullPath(options.InputPath);
+                string? searchRoot = ResolveDependencySearchRoot(singleFull);
+                if (!string.IsNullOrWhiteSpace(searchRoot) && Directory.Exists(searchRoot))
+                {
+                    var origMissing = scan.Bundles[0].MissingCabRefs;
+                    onLog?.Invoke(new("warn", "Deps",
+                        $"单包 {scan.Bundles[0].FileName} 缺失 {origMissing.Count} 个外部 CAB 依赖 ({string.Join(", ", origMissing.Take(4))})，正在扫描目录 {searchRoot} 自动补全链式依赖（仅导出当前目标包）..."));
+
+                    var siblingScan = _indexer.ScanAndIndex(searchRoot, onProgress, ct);
+                    var matchedTarget = siblingScan.Bundles.FirstOrDefault(b =>
+                        b.SourcePath.Equals(singleFull, StringComparison.OrdinalIgnoreCase));
+
+                    if (matchedTarget is not null)
+                    {
+                        scan = siblingScan;
+                        bundleById = siblingScan.Bundles.ToDictionary(b => b.Id, b => b, StringComparer.Ordinal);
+                        targetBundles = [matchedTarget];
+                        onLog?.Invoke(new(
+                            matchedTarget.MissingCabRefs.Count == 0 ? "ok" : "warn",
+                            "Deps",
+                            $"链式依赖补全完成: 共关联 {matchedTarget.TransitiveDependencyIds.Count} 个依赖包，剩余缺失外部 CAB={matchedTarget.MissingCabRefs.Count}"));
+                    }
+                    else
+                    {
+                        onLog?.Invoke(new("warn", "Deps", "未在所在目录索引中定位到目标单包，已回退为原始单包模式。"));
+                    }
+                }
+            }
 
             // Copy discovered catalog files into output for reference
             foreach (string catPath in scan.CatalogPaths)
@@ -110,8 +151,6 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
                 }
             }
 
-            var bundleById = scan.Bundles.ToDictionary(b => b.Id, b => b, StringComparer.Ordinal);
-            IEnumerable<BundleFileEntry> targetBundles = scan.Bundles;
             if (options.OnlyBundleIds is { Count: > 0 })
             {
                 var filterSet = new HashSet<string>(options.OnlyBundleIds, StringComparer.Ordinal);
@@ -124,6 +163,25 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
                 .ThenBy(b => b.TransitiveDependencyIds.Count > 0 ? string.Join(",", b.TransitiveDependencyIds) : "")
                 .ThenByDescending(b => b.FileSize)
                 .ToList();
+
+            var targetMissingCabSummary = new List<string>();
+            int targetMissingCabCount = 0;
+            foreach (var tb in orderedBundles)
+            {
+                if (tb.MissingCabRefs.Count > 0)
+                {
+                    targetMissingCabCount += tb.MissingCabRefs.Count;
+                    if (targetMissingCabSummary.Count < 10)
+                    {
+                        targetMissingCabSummary.Add($"{tb.RelativePath} 缺失 {tb.MissingCabRefs.Count} 个外部 CAB ({string.Join(", ", tb.MissingCabRefs.Take(3))})");
+                    }
+                }
+            }
+            if (targetMissingCabCount > 0)
+            {
+                onLog?.Invoke(new("warn", "Deps",
+                    $"检测到待解包目标仍缺失 {targetMissingCabCount} 个外部 CAB 链式依赖，跨包引用的贴图/精灵可能无法完整导出：{string.Join("；", targetMissingCabSummary.Take(3))}"));
+            }
 
             var jobs = new List<WorkerJobRequest>(orderedBundles.Count);
             int chainedResolved = 0;
@@ -242,6 +300,16 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
                             else if (exp > 0)
                             {
                                 onLog?.Invoke(new("ok", "Bundle", $"[{done}/{jobs.Count}] {res.Bundle} → {breakdown}"));
+                            }
+                            else if (jobs.Count <= 20)
+                            {
+                                string objSummary = res.ObjectTypes.Count > 0
+                                    ? string.Join(", ", res.ObjectTypes.OrderByDescending(kv => kv.Value).Take(6).Select(kv => $"{kv.Key}×{kv.Value}"))
+                                    : "空包";
+                                string skipSummary = res.Skipped.Count > 0
+                                    ? $" | 跳过: {string.Join(", ", res.Skipped.OrderByDescending(kv => kv.Value).Take(4).Select(kv => $"{kv.Key}×{kv.Value}"))}"
+                                    : "";
+                                onLog?.Invoke(new("warn", "Bundle", $"[{done}/{jobs.Count}] {res.Bundle} 未导出匹配资产 | 包内对象: {objSummary}{skipSummary}"));
                             }
                             else
                             {
@@ -388,7 +456,9 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
                 AllUnityObjectTypes: allObjectTypes.OrderByDescending(kv => kv.Value).ToDictionary(kv => kv.Key, kv => kv.Value),
                 ErrorCount: allErrors.Count,
                 Errors: allErrors,
-                AudioTracks: audioTracks
+                AudioTracks: audioTracks,
+                MissingExternalCabCount: targetMissingCabCount,
+                MissingCabSummary: targetMissingCabSummary
             );
 
             if (!wasCancelled)
@@ -441,6 +511,26 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
                 try { Directory.Delete(stagingDir, recursive: true); } catch { }
             }
         }
+    }
+
+    private static string? ResolveDependencySearchRoot(string singleFilePath)
+    {
+        string? parent = Path.GetDirectoryName(singleFilePath);
+        if (string.IsNullOrWhiteSpace(parent)) return null;
+
+        // Unity Addressables caches bundles as <AssetBundles>/<bundleKey>/<hash>/__data
+        if (Path.GetFileName(singleFilePath).Equals("__data", StringComparison.OrdinalIgnoreCase))
+        {
+            var p1 = Directory.GetParent(parent);
+            var p2 = p1 is not null ? Directory.GetParent(p1.FullName) : null;
+            if (p2 is not null && p2.Parent is not null)
+                return p2.FullName;
+            if (p1 is not null && p1.Parent is not null)
+                return p1.FullName;
+        }
+
+        // Avoid scanning an entire drive root (e.g. C:\)
+        return Directory.GetParent(parent) is not null ? parent : null;
     }
 
     private static async Task ExtractZipLocallyAsync(

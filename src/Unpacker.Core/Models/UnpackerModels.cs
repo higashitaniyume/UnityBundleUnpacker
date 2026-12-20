@@ -83,6 +83,8 @@ public sealed class UnpackOptions
     public bool IgnoreAudioLoops { get; set; } = true;
     public bool StageLocallyIfNetworkDrive { get; set; } = true;
     public bool IncludeLooseAudio { get; set; } = true;
+    public bool AutoResolveSingleBundleDeps { get; set; } = true;
+    public string? CacheDir { get; set; }
     public string? DecryptPluginPath { get; set; }
     public string? CustomPythonPath { get; set; }
     public bool UseSystemPythonDirectly { get; set; } = false;
@@ -149,7 +151,9 @@ public sealed record UnpackSummary(
     Dictionary<string, int> AllUnityObjectTypes,
     int ErrorCount,
     List<UnpackError> Errors,
-    List<AudioTrackManifestEntry> AudioTracks
+    List<AudioTrackManifestEntry> AudioTracks,
+    int MissingExternalCabCount = 0,
+    List<string>? MissingCabSummary = null
 );
 
 public sealed record PythonCandidate(

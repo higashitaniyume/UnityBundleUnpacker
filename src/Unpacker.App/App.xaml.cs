@@ -4,10 +4,11 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using UnityBundleUnpacker.App.Services;
 using UnityBundleUnpacker.Core;
+using UnityBundleUnpacker.Core.Workspace;
 
 namespace UnityBundleUnpacker.App;
 
-public sealed record AppLaunchContext(string? InitialInputPath);
+public sealed record AppLaunchContext(string? InitialInputPath, string? InitialWorkspacePath = null);
 
 public partial class App : Application
 {
@@ -17,8 +18,28 @@ public partial class App : Application
     {
         base.OnStartup(e);
 
-        string? initialPath = e.Args.FirstOrDefault(arg =>
+        string? initialArg = e.Args.FirstOrDefault(arg =>
             !string.IsNullOrWhiteSpace(arg) && (Directory.Exists(arg) || File.Exists(arg)));
+
+        string? initialInput = null;
+        string? initialWorkspace = null;
+        if (initialArg is not null)
+        {
+            string full = Path.GetFullPath(initialArg);
+            var wsProbe = new WorkspaceService();
+            if (File.Exists(full) && wsProbe.IsWorkspaceManifestFile(full))
+            {
+                initialWorkspace = full;
+            }
+            else if (Directory.Exists(full) && wsProbe.FindManifestInDirectory(full) is not null)
+            {
+                initialWorkspace = full;
+            }
+            else
+            {
+                initialInput = full;
+            }
+        }
 
         var services = new ServiceCollection();
         services.AddLogging(b =>
@@ -27,7 +48,7 @@ public partial class App : Application
             b.AddDebug();
         });
         services.AddUnpackerCore();
-        services.AddSingleton(new AppLaunchContext(initialPath is not null ? Path.GetFullPath(initialPath) : null));
+        services.AddSingleton(new AppLaunchContext(initialInput, initialWorkspace));
         services.AddSingleton<VirtualHostResourceHandler>();
         services.AddSingleton<NativeDialogService>();
         services.AddSingleton<WebViewRpcDispatcher>();

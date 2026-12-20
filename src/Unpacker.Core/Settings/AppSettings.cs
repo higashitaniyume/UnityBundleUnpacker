@@ -12,6 +12,13 @@ public sealed record RecentInputEntry(
     string? OutputDir = null
 );
 
+public sealed record RecentWorkspaceEntry(
+    string RootDir,
+    string Name,
+    string LastOpenedUtc,
+    string? LastInputPath = null
+);
+
 public sealed class AppSettings
 {
     public string Theme { get; set; } = "auto";
@@ -25,8 +32,11 @@ public sealed class AppSettings
     public bool IgnoreAudioLoops { get; set; } = true;
     public bool StageLocallyIfNetworkDrive { get; set; } = true;
     public bool IncludeLooseAudio { get; set; } = true;
+    public bool AutoResolveSingleBundleDeps { get; set; } = true;
+    public string? LastWorkspaceDir { get; set; }
     public string? LastInputPath { get; set; }
     public string? LastOutputDir { get; set; }
+    public List<RecentWorkspaceEntry> RecentWorkspaces { get; set; } = [];
     public List<RecentInputEntry> RecentInputs { get; set; } = [];
     public List<string> ExportTypes { get; set; } =
     [

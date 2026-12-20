@@ -10,6 +10,7 @@ import {
 } from 'dockview-react';
 import { Toaster } from 'sonner';
 import { TooltipProvider } from '@/components/ui/tooltip';
+import { AboutDialog } from '@/components/ide/AboutDialog';
 import {
   AutoHideEdgeRail,
   AutoHidePeekDrawer,
@@ -17,6 +18,7 @@ import {
 } from '@/components/ide/AutoHideEdgeRail';
 import { createDockHeaderActions, type DockSide } from '@/components/ide/DockHeaderActions';
 import { DropOverlay } from '@/components/ide/DropOverlay';
+import { NewWorkspaceDialog } from '@/components/ide/NewWorkspaceDialog';
 import { IdeTitleBar, type IdeLayoutPreset, type PanelMenuSpec } from '@/components/ide/TitleBar';
 import { StatusBar } from '@/components/ide/StatusBar';
 import { ToolStrip } from '@/components/ide/ToolStrip';
@@ -252,6 +254,11 @@ function applyIdeLayoutPreset(api: DockviewApi, preset: IdeLayoutPreset = 'stand
 export function App() {
   const {
     viewMode,
+    workspace,
+    newWorkspaceDialogOpen,
+    aboutDialogOpen,
+    setNewWorkspaceDialogOpen,
+    setAboutDialogOpen,
     pendingFocusPanel,
     clearPendingFocusPanel,
     enterWorkbench,
@@ -261,6 +268,7 @@ export function App() {
     outputDir,
     scanning,
     unpacking,
+    decodingAudio,
     env,
     autoScanOnSelect,
     pickFolderAndOpen,
@@ -309,7 +317,11 @@ export function App() {
       title = '欢迎 | Unity Bundle Unpacker';
     } else if (inputPath.trim()) {
       const leaf = inputPath.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? inputPath;
-      title = `${leaf} | Unity Bundle Unpacker`;
+      title = workspace
+        ? `[${workspace.manifest.name}] ${leaf} | Unity Bundle Unpacker`
+        : `${leaf} | Unity Bundle Unpacker`;
+    } else if (workspace) {
+      title = `[${workspace.manifest.name}] 工作台 | Unity Bundle Unpacker`;
     } else {
       title = '工作台 | Unity Bundle Unpacker';
     }
@@ -317,7 +329,7 @@ export function App() {
     if (bridge.isHosted) {
       bridge.call('window.setTitle', { title }).catch(() => {});
     }
-  }, [viewMode, inputPath]);
+  }, [viewMode, inputPath, workspace]);
 
   useEffect(() => {
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
@@ -394,7 +406,12 @@ export function App() {
         setPeekingPanelId(null);
         return;
       }
-      const busy = scanning || unpacking;
+      const busy = scanning || unpacking || decodingAudio;
+      if (e.ctrlKey && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'n') {
+        e.preventDefault();
+        if (!busy) setNewWorkspaceDialogOpen(true);
+        return;
+      }
       if (e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'o') {
         e.preventDefault();
         if (busy) return;
@@ -428,6 +445,8 @@ export function App() {
     peekingPanelId,
     scanning,
     unpacking,
+    decodingAudio,
+    setNewWorkspaceDialogOpen,
     inputPath,
     outputDir,
     env?.readyToUnpack,
@@ -702,6 +721,8 @@ export function App() {
 
       <WindowResizeHandles />
       <DropOverlay visible={isDraggingFiles && viewMode === 'workbench'} />
+      <NewWorkspaceDialog open={newWorkspaceDialogOpen} onClose={() => setNewWorkspaceDialogOpen(false)} />
+      <AboutDialog open={aboutDialogOpen} onClose={() => setAboutDialogOpen(false)} />
 
       <Toaster richColors position="bottom-right" theme={effectiveDark ? 'dark' : 'light'} />
     </TooltipProvider>

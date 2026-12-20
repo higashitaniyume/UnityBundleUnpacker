@@ -1,4 +1,4 @@
-import { ExternalLink, FileArchive, FileBox, FolderOpen, Home, Play, RotateCcw, Search, Square } from 'lucide-react';
+import { ExternalLink, FileArchive, FileBox, FolderKanban, FolderOpen, Home, Play, RotateCcw, Search, Square } from 'lucide-react';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { bridge } from '@/lib/bridge';
 import { useUnpackerStore } from '@/store/useUnpackerStore';
@@ -12,6 +12,7 @@ const toolBtnCls =
 
 export function ToolStrip({ onResetLayout }: ToolStripProps) {
   const {
+    workspace,
     inputPath,
     outputDir,
     scanResult,
@@ -68,6 +69,22 @@ export function ToolStrip({ onResetLayout }: ToolStripProps) {
         <TooltipContent>返回欢迎界面</TooltipContent>
       </Tooltip>
 
+      {workspace && (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <button
+              type="button"
+              onClick={() => bridge.call('shell.openPath', { path: workspace.rootDir })}
+              className="inline-flex h-6 max-w-[140px] items-center gap-1 rounded-xs border border-primary/40 bg-primary/15 px-2 text-[11px] font-medium text-[var(--ide-focus)] hover:bg-primary/25 cursor-pointer shrink-0"
+            >
+              <FolderKanban className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="truncate">{workspace.manifest.name}</span>
+            </button>
+          </TooltipTrigger>
+          <TooltipContent>工作区根目录：{workspace.rootDir}（点击在资源管理器中打开）</TooltipContent>
+        </Tooltip>
+      )}
+
       <div className="h-4 w-px bg-border mx-0.5 shrink-0" />
 
       <Tooltip>
@@ -114,18 +131,28 @@ export function ToolStrip({ onResetLayout }: ToolStripProps) {
         <span className="text-[11px] text-muted-foreground shrink-0">输出:</span>
         <input
           aria-label="输出目录"
-          className="ide-tool-out-field h-6 w-[30%] min-w-[110px] rounded-xs border border-border bg-muted px-2 ide-mono text-foreground focus:outline-none focus:border-primary"
+          className="ide-tool-out-field h-6 w-[30%] min-w-[110px] rounded-xs border border-border bg-muted px-2 ide-mono text-foreground focus:outline-none focus:border-primary disabled:opacity-75"
           value={outputDir}
-          onChange={(e) => setOutputDir(e.target.value)}
+          readOnly={Boolean(workspace)}
+          title={workspace ? `当前已绑定工作区输出目录：${outputDir}` : outputDir}
+          onChange={(e) => {
+            if (!workspace) setOutputDir(e.target.value);
+          }}
           placeholder="输出路径..."
         />
         <Tooltip>
           <TooltipTrigger asChild>
-            <button type="button" className={toolBtnCls} onClick={pickOutput} disabled={isBusy} aria-label="浏览输出目录">
+            <button
+              type="button"
+              className={toolBtnCls}
+              onClick={pickOutput}
+              disabled={isBusy || Boolean(workspace)}
+              aria-label="浏览输出目录"
+            >
               <FolderOpen className="h-3.5 w-3.5 text-muted-foreground" />
             </button>
           </TooltipTrigger>
-          <TooltipContent>浏览输出目录</TooltipContent>
+          <TooltipContent>{workspace ? '输出目录已由当前工作区管理 (output/)' : '浏览输出目录'}</TooltipContent>
         </Tooltip>
       </div>
 

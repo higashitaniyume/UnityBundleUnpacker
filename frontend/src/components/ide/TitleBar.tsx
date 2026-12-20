@@ -28,6 +28,7 @@ const sepCls = 'my-1 h-px bg-border';
 export function IdeTitleBar({ panels, onFocusOrOpenPanel, onApplyLayoutPreset }: IdeTitleBarProps) {
   const {
     viewMode,
+    workspace,
     inputPath,
     outputDir,
     scanning,
@@ -37,6 +38,12 @@ export function IdeTitleBar({ panels, onFocusOrOpenPanel, onApplyLayoutPreset }:
     autoScanOnSelect,
     windowMaximized,
     windowActive,
+    setNewWorkspaceDialogOpen,
+    setAboutDialogOpen,
+    pickWorkspaceFolderAndOpen,
+    pickWorkspaceManifestAndOpen,
+    closeWorkspace,
+    clearWorkspaceCache,
     pickFolderAndOpen,
     pickSingleFileAndOpen,
     pickZipAndOpen,
@@ -55,11 +62,12 @@ export function IdeTitleBar({ panels, onFocusOrOpenPanel, onApplyLayoutPreset }:
 
   const titleLabel = (() => {
     if (viewMode === 'welcome') return 'Unity Bundle Unpacker';
+    const wsPrefix = workspace ? `[工作区: ${workspace.manifest.name}] ` : '';
     if (inputPath.trim()) {
       const { leaf } = splitPathLeaf(inputPath);
-      return `${leaf} — Unity Bundle Unpacker`;
+      return `${wsPrefix}${leaf} — Unity Bundle Unpacker`;
     }
-    return '工作台 — Unity Bundle Unpacker';
+    return `${wsPrefix}工作台 — Unity Bundle Unpacker`;
   })();
 
   async function pickOutput() {
@@ -98,10 +106,56 @@ export function IdeTitleBar({ panels, onFocusOrOpenPanel, onApplyLayoutPreset }:
               <Menubar.Content className={contentCls} align="start" sideOffset={2}>
                 <Menubar.Item
                   className={itemCls}
+                  onSelect={() => setNewWorkspaceDialogOpen(true)}
+                  disabled={isBusy}
+                >
+                  <span>新建工作区 (选择空目录)...</span>
+                  <span className="text-[11px] opacity-60">Ctrl+Shift+N</span>
+                </Menubar.Item>
+                <Menubar.Item
+                  className={itemCls}
+                  onSelect={() => pickWorkspaceFolderAndOpen()}
+                  disabled={isBusy}
+                >
+                  <span>打开工作区文件夹...</span>
+                </Menubar.Item>
+                <Menubar.Item
+                  className={itemCls}
+                  onSelect={() => pickWorkspaceManifestAndOpen()}
+                  disabled={isBusy}
+                >
+                  <span>打开工作区清单 (ubu.json / udu.json)...</span>
+                </Menubar.Item>
+                {workspace && (
+                  <>
+                    <Menubar.Item
+                      className={itemCls}
+                      onSelect={() => bridge.call('shell.openPath', { path: workspace.rootDir })}
+                    >
+                      <span>打开当前工作区根目录</span>
+                    </Menubar.Item>
+                    <Menubar.Item
+                      className={itemCls}
+                      onSelect={() => bridge.call('shell.openPath', { path: workspace.logsDir })}
+                    >
+                      <span>打开工作区日志目录 (logs/)</span>
+                    </Menubar.Item>
+                    <Menubar.Item
+                      className={itemCls}
+                      onSelect={() => closeWorkspace()}
+                      disabled={isBusy}
+                    >
+                      <span>关闭当前工作区</span>
+                    </Menubar.Item>
+                  </>
+                )}
+                <Menubar.Separator className={sepCls} />
+                <Menubar.Item
+                  className={itemCls}
                   onSelect={() => pickFolderAndOpen({ autoScan: autoScanOnSelect, enterWorkbench: true })}
                   disabled={isBusy}
                 >
-                  <span>打开 Bundle 文件夹...</span>
+                  <span>打开源 Bundle 文件夹...</span>
                   <span className="text-[11px] opacity-60">Ctrl+O</span>
                 </Menubar.Item>
                 <Menubar.Item
@@ -119,8 +173,8 @@ export function IdeTitleBar({ panels, onFocusOrOpenPanel, onApplyLayoutPreset }:
                 >
                   <span>打开 ZIP 压缩包...</span>
                 </Menubar.Item>
-                <Menubar.Item className={itemCls} onSelect={pickOutput} disabled={isBusy}>
-                  <span>设置输出目录...</span>
+                <Menubar.Item className={itemCls} onSelect={pickOutput} disabled={isBusy || Boolean(workspace)}>
+                  <span>{workspace ? '输出目录已由工作区管理 (output/)' : '设置输出目录...'}</span>
                 </Menubar.Item>
                 <Menubar.Separator className={sepCls} />
                 {viewMode === 'workbench' ? (
@@ -247,8 +301,17 @@ export function IdeTitleBar({ panels, onFocusOrOpenPanel, onApplyLayoutPreset }:
                   <span>打开运行环境配置面板</span>
                 </Menubar.Item>
                 <Menubar.Separator className={sepCls} />
+                {workspace && (
+                  <Menubar.Item className={itemCls} onSelect={() => clearWorkspaceCache()} disabled={isBusy}>
+                    <span>清理工作区缓存 (cache/)</span>
+                  </Menubar.Item>
+                )}
                 <Menubar.Item className={itemCls} onSelect={() => onApplyLayoutPreset('standard')}>
                   <span>重置默认 Dock 布局</span>
+                </Menubar.Item>
+                <Menubar.Separator className={sepCls} />
+                <Menubar.Item className={itemCls} onSelect={() => setAboutDialogOpen(true)}>
+                  <span>关于 UnityBundleUnpacker...</span>
                 </Menubar.Item>
               </Menubar.Content>
             </Menubar.Portal>

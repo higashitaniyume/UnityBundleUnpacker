@@ -11,6 +11,7 @@ using UnityBundleUnpacker.Core.Models;
 using UnityBundleUnpacker.Core.RuntimeEnv;
 using UnityBundleUnpacker.Core.Scheduling;
 using UnityBundleUnpacker.Core.Settings;
+using UnityBundleUnpacker.Core.Workspace;
 using Xunit;
 
 namespace UnityBundleUnpacker.Core.Tests;
@@ -29,6 +30,7 @@ public class CoreEngineTests
         Assert.NotNull(sp.GetRequiredService<IPythonEnvironmentService>());
         Assert.NotNull(sp.GetRequiredService<IWwiseAudioService>());
         Assert.NotNull(sp.GetRequiredService<IAssetBrowserService>());
+        Assert.NotNull(sp.GetRequiredService<IWorkspaceService>());
         Assert.NotNull(sp.GetRequiredService<IUnpackOrchestrator>());
     }
 
@@ -315,6 +317,63 @@ public class CoreEngineTests
         finally
         {
             if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void WorkspaceService_EnforcesEmptyDir_SupportsSubfolder_AndOpensByFolderOrManifest()
+    {
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"ubu_ws_{Guid.NewGuid():N}");
+        string emptyDir = Path.Combine(tempRoot, "empty_ws");
+        string nonEmptyDir = Path.Combine(tempRoot, "occupied");
+        Directory.CreateDirectory(emptyDir);
+        Directory.CreateDirectory(nonEmptyDir);
+        File.WriteAllText(Path.Combine(nonEmptyDir, "existing.txt"), "hello");
+
+        try
+        {
+            var svc = new WorkspaceService();
+
+            // 1. Empty directory initializes cleanly with ubu.json + output/logs/cache
+            var checkEmpty = svc.InspectDirectory(emptyDir);
+            Assert.True(checkEmpty.IsEmpty);
+            Assert.False(checkEmpty.IsExistingWorkspace);
+
+            var ws = svc.Create(emptyDir, "DemoProject");
+            Assert.Equal("DemoProject", ws.Manifest.Name);
+            Assert.True(File.Exists(Path.Combine(emptyDir, "ubu.json")));
+            Assert.True(Directory.Exists(ws.OutputDir));
+            Assert.True(Directory.Exists(ws.LogsDir));
+            Assert.True(Directory.Exists(ws.CacheDir));
+
+            // 2. Non-empty directory rejects direct creation, succeeds with clean subfolder
+            Assert.Throws<InvalidOperationException>(() => svc.Create(nonEmptyDir, "Bad"));
+            var subWs = svc.Create(nonEmptyDir, "CleanChild", subfolderName: "my_workspace");
+            Assert.True(File.Exists(Path.Combine(nonEmptyDir, "my_workspace", "ubu.json")));
+
+            // 3. Re-opening works via folder, ubu.json, AND udu.json
+            var openedByFolder = svc.Open(emptyDir);
+            Assert.Equal("DemoProject", openedByFolder.Manifest.Name);
+
+            var openedByManifest = svc.Open(ws.ManifestPath);
+            Assert.Equal(ws.RootDir, openedByManifest.RootDir);
+
+            string uduCopy = Path.Combine(subWs.RootDir, "udu.json");
+            File.Move(subWs.ManifestPath, uduCopy);
+            var openedByUdu = svc.Open(uduCopy);
+            Assert.Equal("CleanChild", openedByUdu.Manifest.Name);
+            var openedFolderWithUdu = svc.Open(subWs.RootDir);
+            Assert.Equal(uduCopy, openedFolderWithUdu.ManifestPath);
+
+            // 4. Cache clearing works safely
+            File.WriteAllBytes(Path.Combine(ws.CacheDir, "tmp.bin"), new byte[1024]);
+            long freed = svc.ClearCache(ws.CacheDir);
+            Assert.Equal(1024, freed);
+            Assert.Empty(Directory.EnumerateFileSystemEntries(ws.CacheDir));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
         }
     }
 }

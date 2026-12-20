@@ -106,6 +106,14 @@ export function UnpackConfigPanel() {
             disabled={disabled}
           />
         </PropRow>
+        <PropRow label="单包解包自动补全同目录链式依赖">
+          <input
+            type="checkbox"
+            checked={settings.autoResolveSingleBundleDeps}
+            onChange={(e) => patchSettings({ autoResolveSingleBundleDeps: e.target.checked })}
+            disabled={disabled}
+          />
+        </PropRow>
       </PropSection>
 
       <PropSection title="去混淆与自定义解密插件">

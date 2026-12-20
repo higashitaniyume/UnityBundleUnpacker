@@ -9,7 +9,10 @@ import {
   FileArchive,
   FileAudio,
   FileBox,
+  FileJson,
+  FolderKanban,
   FolderOpen,
+  FolderPlus,
   GitBranch,
   KeyRound,
   LayoutGrid,
@@ -58,12 +61,19 @@ function RecentKindBadge({ kind }: { kind: RecentInputEntry['kind'] }) {
 export function WelcomeView({ isDraggingOver }: WelcomeViewProps) {
   const {
     settings,
+    workspace,
     env,
     envLoading,
     scanning,
     unpacking,
+    decodingAudio,
     autoScanOnSelect,
     setAutoScanOnSelect,
+    setNewWorkspaceDialogOpen,
+    openWorkspace,
+    pickWorkspaceFolderAndOpen,
+    pickWorkspaceManifestAndOpen,
+    removeRecentWorkspace,
     pickFolderAndOpen,
     pickSingleFileAndOpen,
     pickZipAndOpen,
@@ -75,8 +85,9 @@ export function WelcomeView({ isDraggingOver }: WelcomeViewProps) {
   } = useUnpackerStore();
 
   const [manualPath, setManualPath] = useState(settings.lastInputPath ?? '');
-  const isBusy = scanning || unpacking;
+  const isBusy = scanning || unpacking || decodingAudio;
   const recents = settings.recentInputs ?? [];
+  const recentWorkspaces = settings.recentWorkspaces ?? [];
 
   async function handleManualSubmit(e: FormEvent) {
     e.preventDefault();
@@ -133,17 +144,113 @@ export function WelcomeView({ isDraggingOver }: WelcomeViewProps) {
           </button>
         </header>
 
-        {/* Primary Drop Zone & Input Launcher */}
+        {/* Workspace Entry Section (Recommended Engineering Flow) */}
+        <section className="rounded-xs border border-primary/35 bg-card overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-secondary px-4 py-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <FolderKanban className="h-4 w-4 shrink-0 text-[var(--ide-focus)]" aria-hidden="true" />
+              <div className="min-w-0">
+                <span className="text-[12.5px] font-semibold text-foreground">项目工作区 (Workspace)</span>
+                <span className="ml-2 text-[11px] text-muted-foreground">
+                  选择空目录集中存放输出、配置、缓存与历史日志，不污染游戏源目录
+                </span>
+              </div>
+            </div>
+            {workspace && (
+              <button
+                type="button"
+                onClick={() => enterWorkbench()}
+                className="inline-flex h-6 items-center gap-1 rounded-xs bg-primary/18 px-2 text-[11px] font-medium text-[var(--ide-focus)] hover:bg-primary/28 cursor-pointer shrink-0"
+              >
+                <span>返回工作区「{workspace.manifest.name}」</span>
+                <ArrowRight className="h-3 w-3" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 px-4 py-3">
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => setNewWorkspaceDialogOpen(true)}
+              className="ide-action-btn inline-flex min-h-[30px] items-center gap-2 rounded-xs bg-primary px-3.5 py-1.5 text-[12px] font-medium text-primary-foreground hover:opacity-92 disabled:opacity-40 cursor-pointer"
+            >
+              <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>新建工作区（选空目录）...</span>
+              <kbd className="rounded-xs bg-black/20 px-1 py-0.5 ide-mono text-[10px] text-primary-foreground/90">
+                Ctrl+Shift+N
+              </kbd>
+            </button>
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => pickWorkspaceFolderAndOpen()}
+              className="ide-action-btn inline-flex min-h-[30px] items-center gap-2 rounded-xs border border-border bg-secondary px-3 py-1.5 text-[12px] font-medium text-foreground hover:bg-accent disabled:opacity-40 cursor-pointer"
+            >
+              <FolderOpen className="h-3.5 w-3.5 text-amber-500" aria-hidden="true" />
+              <span>打开工作区文件夹...</span>
+            </button>
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => pickWorkspaceManifestAndOpen()}
+              className="ide-action-btn inline-flex min-h-[30px] items-center gap-2 rounded-xs border border-border bg-secondary px-3 py-1.5 text-[12px] font-medium text-foreground hover:bg-accent disabled:opacity-40 cursor-pointer"
+            >
+              <FileJson className="h-3.5 w-3.5 text-sky-400" aria-hidden="true" />
+              <span>打开 ubu.json / udu.json...</span>
+            </button>
+          </div>
+
+          {recentWorkspaces.length > 0 && (
+            <div className="border-t border-border/60 bg-secondary/35 px-4 py-2">
+              <div className="mb-1.5 text-[10.5px] font-semibold uppercase tracking-wide text-muted-foreground">
+                最近工作区
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {recentWorkspaces.slice(0, 5).map((rw) => (
+                  <div
+                    key={rw.rootDir}
+                    className="group inline-flex max-w-full items-center rounded-xs border border-border bg-card text-[11.5px] hover:border-primary/60"
+                  >
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => openWorkspace(rw.rootDir)}
+                      title={`${rw.rootDir}${rw.lastInputPath ? `\n上次源: ${rw.lastInputPath}` : ''}`}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 text-left cursor-pointer min-w-0"
+                    >
+                      <FolderKanban className="h-3 w-3 shrink-0 text-[var(--ide-focus)]" aria-hidden="true" />
+                      <span className="font-medium text-foreground truncate max-w-[160px]">{rw.name}</span>
+                      <span className="ide-mono text-[10px] text-muted-foreground shrink-0">
+                        {formatShortTime(rw.lastOpenedUtc)}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => removeRecentWorkspace(rw.rootDir)}
+                      aria-label={`移除最近工作区 ${rw.name}`}
+                      className="inline-flex h-6 w-5 items-center justify-center text-muted-foreground hover:text-foreground cursor-pointer pr-1"
+                    >
+                      <X className="h-3 w-3" aria-hidden="true" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* Quick Drop Zone & Direct Input Launcher */}
         <section className="rounded-xs border border-border bg-card overflow-hidden">
           <div
-            className={`relative px-6 py-7 transition-colors ${
+            className={`relative px-6 py-5 transition-colors ${
               isDraggingOver
                 ? 'bg-primary/10'
                 : 'bg-card'
             }`}
           >
             <div
-              className={`relative flex flex-col items-center justify-center gap-4 rounded-xs border border-dashed px-6 py-7 text-center transition-colors ${
+              className={`relative flex flex-col items-center justify-center gap-3 rounded-xs border border-dashed px-6 py-5 text-center transition-colors ${
                 isDraggingOver
                   ? 'border-primary bg-primary/8'
                   : 'border-border hover:border-primary/60'
@@ -165,11 +272,11 @@ export function WelcomeView({ isDraggingOver }: WelcomeViewProps) {
               <div className="space-y-1 max-w-[780px]">
                 <h2 className={`text-[14px] font-semibold ${isDraggingOver ? 'text-[var(--ide-focus)]' : 'text-foreground'}`}>
                   {isDraggingOver
-                    ? '松开鼠标，立即载入并扫描目标资源'
-                    : '拖入文件夹、单个 Bundle 文件或 ZIP 压缩包以开始'}
+                    ? '松开鼠标，立即载入工作区或目标资源'
+                    : '快捷打开：拖入工作区 (ubu.json / 文件夹)、Bundle 目录、单包或 ZIP'}
                 </h2>
                 <p className="ide-mono text-[11px] text-muted-foreground leading-relaxed">
-                  文件夹递归 · 单个 UnityFS / __data / .bundle / .ab / .unity3d · .zip 归档 · Wwise .bnk / .pck / .wem
+                  工作区 ubu.json / udu.json · 文件夹递归 · 单个 UnityFS / __data / .bundle · .zip · Wwise .bnk / .pck / .wem
                 </p>
                 <p className="text-[11px] text-muted-foreground/85">
                   自动检测并剥离前置混淆文件头，并自动建立跨包链式 CAB 依赖图

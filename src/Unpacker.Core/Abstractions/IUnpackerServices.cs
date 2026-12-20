@@ -1,5 +1,6 @@
 using UnityBundleUnpacker.Core.Models;
 using UnityBundleUnpacker.Core.Settings;
+using UnityBundleUnpacker.Core.Workspace;
 
 namespace UnityBundleUnpacker.Core.Abstractions;
 
@@ -63,4 +64,17 @@ public interface ISettingsStore
 {
     AppSettings Load();
     void Save(AppSettings settings);
+}
+
+public interface IWorkspaceService
+{
+    bool IsWorkspaceManifestFile(string path);
+    string? FindManifestInDirectory(string dirPath);
+    WorkspaceDirectoryCheck InspectDirectory(string dirPath);
+    WorkspaceInfo Create(string targetDir, string? workspaceName = null, string? subfolderName = null, WorkspaceUnpackConfig? initialConfig = null);
+    WorkspaceInfo Open(string pathOrManifestFile);
+    WorkspaceInfo SaveManifest(WorkspaceInfo workspace);
+    List<WorkspaceLogFileEntry> ListLogs(string logsDir);
+    long ClearCache(string cacheDir);
+    StreamWriter CreateTaskLogWriter(string logsDir, string taskKind, out string logFilePath);
 }

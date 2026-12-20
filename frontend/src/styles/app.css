@@ -334,6 +334,36 @@ progress.ide-progress.ide-progress-banner {
   }
 }
 
+/* Native top-layer modal <dialog> per modern-web-guidance/dialog */
+dialog.ide-modal {
+  padding: 0;
+  border: 1px solid var(--ide-border);
+  border-radius: 6px;
+  background: var(--ide-panel);
+  color: var(--ide-fg);
+  box-shadow: 0 20px 56px rgb(0 0 0 / 0.55);
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 48px);
+  margin: auto;
+  overflow: hidden;
+}
+
+dialog.ide-modal[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog.ide-modal:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.ide-modal::backdrop {
+  background: rgb(0 0 0 / 0.55);
+  backdrop-filter: blur(2px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
 /* Single-line overflow preserving filename extension */
 .filename {
   display: flex;

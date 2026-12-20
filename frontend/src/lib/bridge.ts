@@ -1,16 +1,97 @@
 export interface RecentInputEntry {
   path: string;
-  kind: 'folder' | 'bundle' | 'zip' | 'audio' | string;
+  kind: 'folder' | 'bundle' | 'zip' | 'audio' | 'workspace' | string;
   lastOpenedUtc: string;
   bundleCount?: number | null;
   outputDir?: string | null;
+}
+
+export interface RecentWorkspaceEntry {
+  rootDir: string;
+  name: string;
+  lastOpenedUtc: string;
+  lastInputPath?: string | null;
+}
+
+export interface WorkspaceUnpackConfig {
+  exportTypes: string[];
+  maxWorkers: number;
+  pngCompressionLevel: number;
+  keepStrippedBundles: boolean;
+  decodeWwiseAudio: boolean;
+  ignoreAudioLoops: boolean;
+  stageLocallyIfNetworkDrive: boolean;
+  includeLooseAudio: boolean;
+  autoResolveSingleBundleDeps: boolean;
+  decryptPluginPath: string | null;
+}
+
+export interface WorkspaceLastRunSnapshot {
+  completedUtc: string;
+  taskKind: string;
+  cancelled: boolean;
+  elapsedSeconds: number;
+  bundlesProcessed: number;
+  bundlesTotal: number;
+  exportedTotal: number;
+  audioDecoded: number;
+  errorCount: number;
+  logFileName: string | null;
+}
+
+export interface WorkspaceManifest {
+  schemaVersion: number;
+  name: string;
+  createdUtc: string;
+  updatedUtc: string;
+  inputPath: string | null;
+  outputSubdir: string;
+  logsSubdir: string;
+  cacheSubdir: string;
+  config: WorkspaceUnpackConfig;
+  lastRun: WorkspaceLastRunSnapshot | null;
+}
+
+export interface WorkspaceInfo {
+  rootDir: string;
+  manifestPath: string;
+  outputDir: string;
+  logsDir: string;
+  cacheDir: string;
+  manifest: WorkspaceManifest;
+}
+
+export interface WorkspaceDirectoryCheck {
+  path: string;
+  exists: boolean;
+  isEmpty: boolean;
+  isExistingWorkspace: boolean;
+  existingManifestPath: string | null;
+  entryCount: number;
+  suggestedSubfolderName: string;
+}
+
+export interface AboutInfo {
+  appName: string;
+  version: string;
+  edition: string;
+  dotnetVersion: string;
+  osVersion: string;
+  architecture: string;
+  webView2Version: string;
+  baseDirectory: string;
+  appDataRoot: string;
+  repositoryUrl: string;
+  releasesUrl: string;
+  license: string;
+  thirdPartyNotices: string;
 }
 
 export interface PathInspectResult {
   exists: boolean;
   isDirectory: boolean;
   isFile: boolean;
-  kind: 'folder' | 'bundle' | 'zip' | 'audio' | 'unknown';
+  kind: 'folder' | 'bundle' | 'zip' | 'audio' | 'workspace' | 'unknown';
   name: string;
   parentDir: string | null;
   sizeBytes: number;
@@ -19,6 +100,7 @@ export interface PathInspectResult {
 
 export interface LaunchContext {
   initialInputPath: string | null;
+  initialWorkspacePath?: string | null;
   initialView?: string | null;
 }
 
@@ -40,8 +122,11 @@ export interface AppSettings {
   ignoreAudioLoops: boolean;
   stageLocallyIfNetworkDrive: boolean;
   includeLooseAudio: boolean;
+  autoResolveSingleBundleDeps: boolean;
+  lastWorkspaceDir: string | null;
   lastInputPath: string | null;
   lastOutputDir: string | null;
+  recentWorkspaces: RecentWorkspaceEntry[];
   recentInputs: RecentInputEntry[];
   exportTypes: string[];
 }
@@ -166,6 +251,8 @@ export interface UnpackSummary {
   errorCount: number;
   errors: UnpackError[];
   audioTracks: AudioTrackManifestEntry[];
+  missingExternalCabCount?: number;
+  missingCabSummary?: string[] | null;
 }
 
 export interface PythonCandidate {

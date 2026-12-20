@@ -10,10 +10,13 @@ import {
   type OutputFileItem,
   type PathInspectResult,
   type RecentInputEntry,
+  type RecentWorkspaceEntry,
   type ScanResult,
   type UnpackProgressEvent,
   type UnpackSummary,
   type WindowStatePayload,
+  type WorkspaceInfo,
+  type WorkspaceUnpackConfig,
 } from '@/lib/bridge';
 import { suggestOutputDir } from '@/lib/utils';
 
@@ -54,8 +57,11 @@ const DEFAULT_SETTINGS: AppSettings = {
   ignoreAudioLoops: true,
   stageLocallyIfNetworkDrive: true,
   includeLooseAudio: true,
+  autoResolveSingleBundleDeps: true,
+  lastWorkspaceDir: null,
   lastInputPath: null,
   lastOutputDir: null,
+  recentWorkspaces: [],
   recentInputs: [],
   exportTypes: ALL_EXPORT_TYPES.map((t) => t.key),
 };
@@ -73,6 +79,39 @@ function schedulePersist(settings: AppSettings) {
   saveTimer = window.setTimeout(() => {
     bridge.call('settings.save', settings as unknown as Record<string, unknown>).catch(() => {});
   }, 300);
+}
+
+let wsSaveTimer: number | null = null;
+function scheduleWorkspacePersist(payload: { inputPath?: string | null; config?: WorkspaceUnpackConfig }) {
+  if (!bridge.isHosted) return;
+  if (wsSaveTimer !== null) window.clearTimeout(wsSaveTimer);
+  wsSaveTimer = window.setTimeout(() => {
+    bridge.call('workspace.save', payload as Record<string, unknown>).catch(() => {});
+  }, 350);
+}
+
+function buildWorkspaceConfig(settings: AppSettings, decryptPluginPath: string): WorkspaceUnpackConfig {
+  return {
+    exportTypes: settings.exportTypes,
+    maxWorkers: settings.maxWorkers,
+    pngCompressionLevel: settings.pngCompressionLevel,
+    keepStrippedBundles: settings.keepStrippedBundles,
+    decodeWwiseAudio: settings.decodeWwiseAudio,
+    ignoreAudioLoops: settings.ignoreAudioLoops,
+    stageLocallyIfNetworkDrive: settings.stageLocallyIfNetworkDrive,
+    includeLooseAudio: settings.includeLooseAudio,
+    autoResolveSingleBundleDeps: settings.autoResolveSingleBundleDeps,
+    decryptPluginPath: decryptPluginPath || null,
+  };
+}
+
+function upsertRecentWorkspace(
+  existing: RecentWorkspaceEntry[],
+  entry: RecentWorkspaceEntry
+): RecentWorkspaceEntry[] {
+  const key = entry.rootDir.trim().toLowerCase();
+  const filtered = existing.filter((x) => x.rootDir.trim().toLowerCase() !== key);
+  return [entry, ...filtered].slice(0, 10);
 }
 
 function inferKindFromPath(path: string): RecentInputEntry['kind'] {
@@ -103,6 +142,11 @@ interface UnpackerState {
   autoScanOnSelect: boolean;
   windowMaximized: boolean;
   windowActive: boolean;
+
+  // Modals & Active Workspace
+  newWorkspaceDialogOpen: boolean;
+  aboutDialogOpen: boolean;
+  workspace: WorkspaceInfo | null;
 
   settings: AppSettings;
   inputPath: string;
@@ -148,9 +192,19 @@ interface UnpackerState {
   appendLog: (level: ConsoleLogEntry['level'], source: string, message: string) => void;
   clearLogs: () => void;
   setAutoScanOnSelect: (enabled: boolean) => void;
+  setNewWorkspaceDialogOpen: (open: boolean) => void;
+  setAboutDialogOpen: (open: boolean) => void;
   enterWorkbench: (focusPanel?: string) => void;
   clearPendingFocusPanel: () => void;
   showWelcome: () => void;
+
+  createWorkspace: (params: { targetDir: string; name?: string; subfolderName?: string }) => Promise<boolean>;
+  openWorkspace: (pathOrManifestFile: string) => Promise<boolean>;
+  pickWorkspaceFolderAndOpen: () => Promise<void>;
+  pickWorkspaceManifestAndOpen: () => Promise<void>;
+  closeWorkspace: () => Promise<void>;
+  clearWorkspaceCache: () => Promise<void>;
+  removeRecentWorkspace: (rootDir: string) => void;
 
   patchSettings: (partial: Partial<AppSettings>) => void;
   setInputPath: (path: string, autoSuggestOutput?: boolean) => void;
@@ -222,6 +276,10 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
   windowMaximized: false,
   windowActive: true,
 
+  newWorkspaceDialogOpen: false,
+  aboutDialogOpen: false,
+  workspace: null,
+
   settings: DEFAULT_SETTINGS,
   inputPath: '',
   inputMeta: null,
@@ -270,6 +328,10 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
 
   setAutoScanOnSelect: (enabled) => set({ autoScanOnSelect: enabled }),
 
+  setNewWorkspaceDialogOpen: (open) => set({ newWorkspaceDialogOpen: open }),
+
+  setAboutDialogOpen: (open) => set({ aboutDialogOpen: open }),
+
   enterWorkbench: (focusPanel) =>
     set({
       viewMode: 'workbench',
@@ -280,16 +342,239 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
 
   showWelcome: () => set({ viewMode: 'welcome' }),
 
+  createWorkspace: async ({ targetDir, name, subfolderName }) => {
+    if (!bridge.isHosted) return false;
+    try {
+      const cfg = buildWorkspaceConfig(get().settings, get().decryptPluginPath);
+      const ws = await bridge.call<WorkspaceInfo>('workspace.create', {
+        targetDir,
+        name: name || null,
+        subfolderName: subfolderName || null,
+        config: cfg,
+      });
+      const nextRecentWs = upsertRecentWorkspace(get().settings.recentWorkspaces ?? [], {
+        rootDir: ws.rootDir,
+        name: ws.manifest.name,
+        lastOpenedUtc: new Date().toISOString(),
+        lastInputPath: ws.manifest.inputPath,
+      });
+      set({
+        workspace: ws,
+        inputPath: '',
+        inputMeta: null,
+        outputDir: ws.outputDir,
+        browserDir: ws.outputDir,
+        browserFiles: [],
+        browserCategories: {},
+        selectedOutputFolder: null,
+        selectedFile: null,
+        scanResult: null,
+        selectedBundleFolder: null,
+        selectedBundleId: null,
+        checkedBundleIds: [],
+        summary: null,
+        consoleLogs: [
+          {
+            id: logSeq++,
+            time: nowTime(),
+            level: 'ok',
+            source: 'Workspace',
+            message: `已创建并进入工作区 "${ws.manifest.name}" (${ws.rootDir})`,
+          },
+        ],
+        viewMode: 'workbench',
+        pendingFocusPanel: 'grid',
+      });
+      get().patchSettings({
+        lastWorkspaceDir: ws.rootDir,
+        lastOutputDir: ws.outputDir,
+        recentWorkspaces: nextRecentWs,
+      });
+      toast.success(`工作区「${ws.manifest.name}」已创建`);
+      await get().refreshBrowser();
+      return true;
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      get().appendLog('err', 'Workspace', msg);
+      toast.error(msg);
+      return false;
+    }
+  },
+
+  openWorkspace: async (pathOrManifestFile) => {
+    if (!bridge.isHosted) return false;
+    const cleaned = pathOrManifestFile.trim().replace(/^"+|"+$/g, '');
+    if (!cleaned) return false;
+    try {
+      const ws = await bridge.call<WorkspaceInfo>('workspace.open', { path: cleaned });
+      const curSettings = get().settings;
+      const wsCfg = ws.manifest.config;
+      const mergedSettings: AppSettings = {
+        ...curSettings,
+        exportTypes: Array.isArray(wsCfg?.exportTypes) && wsCfg.exportTypes.length > 0 ? wsCfg.exportTypes : curSettings.exportTypes,
+        maxWorkers: wsCfg?.maxWorkers ?? curSettings.maxWorkers,
+        pngCompressionLevel: wsCfg?.pngCompressionLevel ?? curSettings.pngCompressionLevel,
+        keepStrippedBundles: wsCfg?.keepStrippedBundles ?? curSettings.keepStrippedBundles,
+        decodeWwiseAudio: wsCfg?.decodeWwiseAudio ?? curSettings.decodeWwiseAudio,
+        ignoreAudioLoops: wsCfg?.ignoreAudioLoops ?? curSettings.ignoreAudioLoops,
+        stageLocallyIfNetworkDrive: wsCfg?.stageLocallyIfNetworkDrive ?? curSettings.stageLocallyIfNetworkDrive,
+        includeLooseAudio: wsCfg?.includeLooseAudio ?? curSettings.includeLooseAudio,
+        autoResolveSingleBundleDeps: wsCfg?.autoResolveSingleBundleDeps ?? curSettings.autoResolveSingleBundleDeps,
+        lastWorkspaceDir: ws.rootDir,
+        lastOutputDir: ws.outputDir,
+        lastInputPath: ws.manifest.inputPath ?? curSettings.lastInputPath,
+        recentWorkspaces: upsertRecentWorkspace(curSettings.recentWorkspaces ?? [], {
+          rootDir: ws.rootDir,
+          name: ws.manifest.name,
+          lastOpenedUtc: new Date().toISOString(),
+          lastInputPath: ws.manifest.inputPath,
+        }),
+      };
+
+      const savedInput = ws.manifest.inputPath?.trim() ?? '';
+      set({
+        workspace: ws,
+        settings: mergedSettings,
+        decryptPluginPath: wsCfg?.decryptPluginPath ?? '',
+        inputPath: savedInput,
+        inputMeta: null,
+        outputDir: ws.outputDir,
+        browserDir: ws.outputDir,
+        browserFiles: [],
+        browserCategories: {},
+        selectedOutputFolder: null,
+        selectedFile: null,
+        scanResult: null,
+        selectedBundleFolder: null,
+        selectedBundleId: null,
+        checkedBundleIds: [],
+        summary: null,
+        consoleLogs: [
+          {
+            id: logSeq++,
+            time: nowTime(),
+            level: 'ok',
+            source: 'Workspace',
+            message: `已打开工作区 "${ws.manifest.name}" (${ws.manifestPath})`,
+          },
+        ],
+        viewMode: 'workbench',
+        pendingFocusPanel: savedInput ? 'grid' : 'outputs',
+      });
+      schedulePersist(mergedSettings);
+      toast.success(`已打开工作区「${ws.manifest.name}」`);
+      await get().refreshBrowser();
+
+      if (savedInput && get().autoScanOnSelect) {
+        try {
+          const meta = await bridge.call<PathInspectResult>('shell.inspectPath', { path: savedInput });
+          if (meta.exists) {
+            set({ inputMeta: meta });
+            await get().runScan();
+          } else {
+            get().appendLog('warn', 'Workspace', `工作区记录的源路径已不存在: ${savedInput}`);
+          }
+        } catch {
+          // ignore
+        }
+      }
+      return true;
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      get().appendLog('err', 'Workspace', msg);
+      toast.error(msg);
+      return false;
+    }
+  },
+
+  pickWorkspaceFolderAndOpen: async () => {
+    if (!bridge.isHosted) return;
+    const r = await bridge.call<{ selected: boolean; path?: string }>('dialog.pickFolder', {
+      title: '选择包含 ubu.json / udu.json 的工作区文件夹',
+    });
+    if (r.selected && r.path) {
+      await get().openWorkspace(r.path);
+    }
+  },
+
+  pickWorkspaceManifestAndOpen: async () => {
+    if (!bridge.isHosted) return;
+    const r = await bridge.call<{ selected: boolean; path?: string }>('dialog.pickFile', {
+      title: '选择工作区清单文件 (ubu.json / udu.json)',
+      filter: '工作区清单 (ubu.json;udu.json;workspace.ubu.json)|ubu.json;udu.json;workspace.ubu.json|JSON 文件 (*.json)|*.json|所有文件 (*.*)|*.*',
+    });
+    if (r.selected && r.path) {
+      await get().openWorkspace(r.path);
+    }
+  },
+
+  closeWorkspace: async () => {
+    if (bridge.isHosted) {
+      await bridge.call('workspace.close').catch(() => {});
+    }
+    set({
+      workspace: null,
+      inputPath: '',
+      inputMeta: null,
+      outputDir: '',
+      browserDir: '',
+      browserFiles: [],
+      browserCategories: {},
+      selectedOutputFolder: null,
+      selectedFile: null,
+      scanResult: null,
+      selectedBundleFolder: null,
+      selectedBundleId: null,
+      checkedBundleIds: [],
+      summary: null,
+      viewMode: 'welcome',
+    });
+    toast.info('已关闭当前工作区');
+  },
+
+  clearWorkspaceCache: async () => {
+    const ws = get().workspace;
+    if (!ws || !bridge.isHosted) return;
+    try {
+      const r = await bridge.call<{ freedBytes: number }>('workspace.clearCache', { cacheDir: ws.cacheDir });
+      const mb = (r.freedBytes / (1024 * 1024)).toFixed(2);
+      get().appendLog('ok', 'Workspace', `已清理工作区缓存 (${mb} MB)`);
+      toast.success(`已清理工作区缓存（释放 ${mb} MB）`);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      toast.error(msg);
+    }
+  },
+
+  removeRecentWorkspace: (rootDir) => {
+    const key = rootDir.trim().toLowerCase();
+    const next = (get().settings.recentWorkspaces ?? []).filter((x) => x.rootDir.trim().toLowerCase() !== key);
+    get().patchSettings({ recentWorkspaces: next });
+  },
+
   patchSettings: (partial) => {
     const next = { ...get().settings, ...partial };
     set({ settings: next });
     schedulePersist(next);
+    if (get().workspace) {
+      scheduleWorkspacePersist({
+        inputPath: get().inputPath || null,
+        config: buildWorkspaceConfig(next, get().decryptPluginPath),
+      });
+    }
   },
 
   setInputPath: (path, autoSuggestOutput = false) => {
-    const nextOut = autoSuggestOutput && path ? suggestOutputDir(path) : get().outputDir;
+    const ws = get().workspace;
+    const nextOut = ws ? ws.outputDir : autoSuggestOutput && path ? suggestOutputDir(path) : get().outputDir;
     set({ inputPath: path, outputDir: nextOut });
     get().patchSettings({ lastInputPath: path || null, lastOutputDir: nextOut || null });
+    if (ws) {
+      scheduleWorkspacePersist({
+        inputPath: path || null,
+        config: buildWorkspaceConfig(get().settings, get().decryptPluginPath),
+      });
+    }
   },
 
   setOutputDir: (dir) => {
@@ -297,7 +582,15 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
     get().patchSettings({ lastOutputDir: dir || null });
   },
 
-  setDecryptPluginPath: (path) => set({ decryptPluginPath: path }),
+  setDecryptPluginPath: (path) => {
+    set({ decryptPluginPath: path });
+    if (get().workspace) {
+      scheduleWorkspacePersist({
+        inputPath: get().inputPath || null,
+        config: buildWorkspaceConfig(get().settings, path),
+      });
+    }
+  },
 
   setBrowserDir: (dir) => {
     set({ browserDir: dir, selectedFile: null, selectedOutputFolder: null });
@@ -394,6 +687,9 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
           return false;
         }
         resolvedPath = meta.fullPath || cleaned;
+        if (meta.kind === 'workspace') {
+          return await get().openWorkspace(resolvedPath);
+        }
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         toast.error(msg);
@@ -401,7 +697,10 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
       }
     }
 
-    const nextOut = opts.outputDirOverride?.trim() || suggestOutputDir(resolvedPath);
+    const activeWs = get().workspace;
+    const nextOut = activeWs
+      ? activeWs.outputDir
+      : opts.outputDirOverride?.trim() || suggestOutputDir(resolvedPath);
     const kind: RecentInputEntry['kind'] =
       meta?.kind && meta.kind !== 'unknown' ? meta.kind : inferKindFromPath(resolvedPath);
 
@@ -416,10 +715,22 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
       outputDir: nextOut,
     });
 
+    const switchingOutputDir =
+      nextOut.trim().toLowerCase() !== get().browserDir.trim().toLowerCase();
+
     set({
       inputPath: resolvedPath,
       inputMeta: meta,
       outputDir: nextOut,
+      browserDir: nextOut,
+      ...(switchingOutputDir
+        ? {
+            browserFiles: [],
+            browserCategories: {},
+            selectedOutputFolder: null,
+            selectedFile: null,
+          }
+        : {}),
       scanResult: null,
       selectedBundleFolder: null,
       selectedBundleId: null,
@@ -427,11 +738,33 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
       summary: null,
       ...(opts.enterWorkbench !== false ? { viewMode: 'workbench' as const, pendingFocusPanel: 'grid' } : {}),
     });
+
+    const nextRecentWorkspaces = activeWs
+      ? upsertRecentWorkspace(get().settings.recentWorkspaces ?? [], {
+          rootDir: activeWs.rootDir,
+          name: activeWs.manifest.name,
+          lastOpenedUtc: new Date().toISOString(),
+          lastInputPath: resolvedPath,
+        })
+      : get().settings.recentWorkspaces;
+
     get().patchSettings({
       lastInputPath: resolvedPath,
       lastOutputDir: nextOut,
       recentInputs: nextRecents,
+      recentWorkspaces: nextRecentWorkspaces,
     });
+
+    if (activeWs) {
+      scheduleWorkspacePersist({
+        inputPath: resolvedPath,
+        config: buildWorkspaceConfig(get().settings, get().decryptPluginPath),
+      });
+    }
+
+    if (switchingOutputDir && bridge.isHosted) {
+      void get().refreshBrowser();
+    }
 
     const kindLabel =
       kind === 'folder' ? '文件夹' : kind === 'zip' ? 'ZIP 压缩包' : kind === 'audio' ? 'Wwise 音频文件' : '单个 Bundle 文件';
@@ -576,13 +909,16 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
     try {
       const [loaded, launch, winState] = await Promise.all([
         bridge.call<AppSettings>('settings.get'),
-        bridge.call<LaunchContext>('app.getLaunchContext').catch(() => ({ initialInputPath: null, initialView: null })),
+        bridge
+          .call<LaunchContext>('app.getLaunchContext')
+          .catch((): LaunchContext => ({ initialInputPath: null, initialWorkspacePath: null, initialView: null })),
         bridge.call<WindowStatePayload>('window.getState').catch(() => ({ state: 'normal' as const, isMaximized: false, active: true })),
       ]);
       const merged: AppSettings = {
         ...DEFAULT_SETTINGS,
         ...loaded,
         recentInputs: Array.isArray(loaded?.recentInputs) ? loaded.recentInputs : [],
+        recentWorkspaces: Array.isArray(loaded?.recentWorkspaces) ? loaded.recentWorkspaces : [],
       };
       set({
         settings: merged,
@@ -597,7 +933,9 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
 
       await get().refreshEnv();
 
-      if (launch.initialInputPath) {
+      if (launch.initialWorkspacePath) {
+        await get().openWorkspace(launch.initialWorkspacePath);
+      } else if (launch.initialInputPath) {
         await get().openInputSource(launch.initialInputPath, { autoScan: true, enterWorkbench: true });
       }
     } catch {
@@ -762,6 +1100,7 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
     set({ unpacking: true, summary: null, pendingFocusPanel: 'progress' });
     get().appendLog('info', 'Unpack', `Starting unpack: ${inputPath} -> ${outputDir} (workers=${settings.maxWorkers})`);
     try {
+      const { workspace } = get();
       const rawSummary = await bridge.call<Partial<UnpackSummary>>('unpack.start', {
         inputPath: inputPath.trim(),
         outputDir: outputDir.trim(),
@@ -773,6 +1112,8 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
         ignoreAudioLoops: settings.ignoreAudioLoops,
         stageLocallyIfNetworkDrive: settings.stageLocallyIfNetworkDrive,
         includeLooseAudio: settings.includeLooseAudio,
+        autoResolveSingleBundleDeps: settings.autoResolveSingleBundleDeps,
+        cacheDir: workspace?.cacheDir ?? null,
         decryptPluginPath: decryptPluginPath || null,
         customPythonPath: settings.customPythonPath,
         useSystemPythonDirectly: settings.useSystemPythonDirectly,
@@ -796,6 +1137,8 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
         errorCount: rawSummary?.errorCount ?? 0,
         errors: rawSummary?.errors ?? [],
         audioTracks: rawSummary?.audioTracks ?? [],
+        missingExternalCabCount: rawSummary?.missingExternalCabCount ?? 0,
+        missingCabSummary: rawSummary?.missingCabSummary ?? [],
       };
 
       set({ summary, browserDir: summary.outputDir, progress: null });
@@ -815,12 +1158,19 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
         );
       } else {
         get().appendLog(
-          summary.errorCount === 0 ? 'ok' : 'warn',
+          summary.errorCount === 0 && totalExported > 0 ? 'ok' : 'warn',
           'Unpack',
-          `Completed in ${summary.elapsedSeconds}s | bundles=${summary.bundlesProcessed}/${summary.bundlesTotal} | chained=${summary.chainedBundlesResolved} | exported=${totalExported} | audio=${summary.audioTracksDecoded} | errors=${summary.errorCount}`
+          `Completed in ${summary.elapsedSeconds}s | bundles=${summary.bundlesProcessed}/${summary.bundlesTotal} | chained=${summary.chainedBundlesResolved} | missingCabs=${summary.missingExternalCabCount ?? 0} | exported=${totalExported} | audio=${summary.audioTracksDecoded} | errors=${summary.errorCount}`
         );
-        if (summary.errorCount === 0) toast.success(`解包完成：导出 ${totalExported} 个文件，0 错误`);
-        else toast.warning(`解包完成，存在 ${summary.errorCount} 条错误（见问题诊断面板）`);
+        if (summary.errorCount > 0) {
+          toast.warning(`解包完成，存在 ${summary.errorCount} 条错误（见问题诊断面板）`);
+        } else if (totalExported === 0 && (summary.missingExternalCabCount ?? 0) > 0) {
+          toast.warning('未导出任何文件：该包存在缺失的外部 CAB 链式依赖，请确认依赖包完整或查看输出日志');
+        } else if (totalExported === 0) {
+          toast.info('解包完成，未匹配到可导出资产（请检查导出类型勾选或查看输出日志中的包内对象明细）');
+        } else {
+          toast.success(`解包完成：导出 ${totalExported} 个文件，0 错误`);
+        }
       }
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
