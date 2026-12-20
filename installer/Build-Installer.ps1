@@ -13,7 +13,7 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$OutputBaseFilename,
 
-    [string]$AppVersion = '1.0.0',
+    [string]$AppVersion = '0.0.0-dev',
     [string]$VariantLabel = 'Full Self-Contained',
     [string]$CompilerPath
 )

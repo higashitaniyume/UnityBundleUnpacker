@@ -1,5 +1,23 @@
 # Changelog
 
+## v1.1.0 (2026-12-20)
+
+### Workspaces & Session Persistence
+- Added self-contained Project Workspaces (`ubu.json`, also recognizing `udu.json` and `workspace.ubu.json`) with isolated `output/`, `logs/`, and `cache/` subdirectories, empty-directory initialization guard (or clean subfolder creation), recent workspace history, and cache cleanup.
+- Added workspace prompt on opening or dropping a source without an active workspace (create new workspace, open existing workspace, or continue as a temporary session), plus live **Save to Workspace** (`Ctrl+S`) supporting both immediate migration and deferred atomic migration upon completion of an active unpack/decode job.
+- Added automatic task log archiving into workspace `logs/` and clean Output Tree reset when switching sources or workspaces.
+
+### Bundle Provenance, Filtering & Real-Time Progress
+- Added incremental bundle-to-output provenance tracking (`bundle_outputs.json`, synchronized across partial/batch unpacks, Wwise WAV decoding, and inline file renames) with clickable **已解包** status badges in the Data Grid, Source Tree, and Inspector that jump straight to the exported files in the Output Tree (auto-expanding folders, scrolling into view, highlighting matches, and offering a per-bundle output filter) and Asset Viewport.
+- Added streaming intra-bundle progress frames over NDJSON from the Python `UnityPy` worker (`load`, `deps`, `scan`, and per-asset `export` progress), driving smooth real-time progress bars, throughput, ETA, active worker items, and console heartbeats for both single-bundle and batch runs.
+- Updated right-click single-bundle, folder, and Inspector unpack actions to export all asset types by default (with an explicit secondary filtered-unpack option when a subset filter is active), added a visible export-type filter pill with quick presets in the toolbar and Config panel, and added actionable zero-export filter diagnostics.
+- Added automatic sibling/Addressables chained CAB dependency resolution when unpacking a standalone single bundle file, and isolated targeted single/selected-bundle runs from decoding unrelated loose audio files in the directory.
+
+### Desktop Application, CLI & Hardening
+- Renamed the CLI executable to `ubuc.exe` for concise terminal usage (`ubuc env`, `ubuc scan`, `ubuc unpack`) and switched build/packaging scripts to Git-tag-driven versioning.
+- Added an **About** dialog under `工具 (Tools)` displaying version, edition, runtime diagnostics, third-party notices, and one-click diagnostic copy.
+- Hardened modal dialogs and workbench panels against horizontal overflow on long file paths, strengthened virtual-host preview Range header validation with `Cache-Control: no-store`, and validated workspace migration target paths prior to directory creation.
+
 ## v1.0.0 (2026-12-20)
 
 ### Core Engine & CLI

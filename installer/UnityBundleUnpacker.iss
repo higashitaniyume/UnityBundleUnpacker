@@ -2,7 +2,7 @@
 ; Supports both Full Self-Contained (.NET 10 + Embedded Python + CLI) and Framework-Dependent (App + CLI) packages.
 
 #ifndef AppVersion
-  #define AppVersion "1.0.0"
+  #define AppVersion "0.0.0-dev"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\dist\_stage\full"
@@ -11,7 +11,7 @@
   #define OutputDir "..\dist"
 #endif
 #ifndef OutputBaseFilename
-  #define OutputBaseFilename "UnityBundleUnpacker-v1.0.0-win-x64-full-setup"
+  #define OutputBaseFilename "UnityBundleUnpacker-win-x64-full-setup"
 #endif
 #ifndef VariantLabel
   #define VariantLabel "Full Self-Contained"
@@ -21,7 +21,7 @@
 #define AppPublisher "higashitaniyume"
 #define AppURL "https://github.com/higashitaniyume/UnityBundleUnpacker"
 #define AppExeName "UnityBundleUnpacker.exe"
-#define CliExeName "UnityBundleUnpacker.Cli.exe"
+#define CliExeName "ubuc.exe"
 
 [Setup]
 AppId={{A7C5E14B-3F8A-4D29-9C62-8E11D4A0F7B3}
@@ -57,7 +57,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "创建桌面快捷方式 / Create a desktop shortcut"; GroupDescription: "快捷方式 / Shortcuts:"
 Name: "contextmenu"; Description: "添加到资源管理器右键菜单（文件夹与单文件）/ Add to Explorer context menu (folders & files)"; GroupDescription: "系统集成 / System Integration:"
-Name: "addtopath"; Description: "将安装目录加入 PATH（终端可直接使用 UnityBundleUnpacker.Cli）/ Add install directory to PATH (CLI)"; GroupDescription: "系统集成 / System Integration:"
+Name: "addtopath"; Description: "将安装目录加入 PATH（终端可直接使用 ubuc）/ Add install directory to PATH (ubuc CLI)"; GroupDescription: "系统集成 / System Integration:"
 
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs

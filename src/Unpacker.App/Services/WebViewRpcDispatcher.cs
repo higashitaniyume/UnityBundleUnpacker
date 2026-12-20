@@ -813,7 +813,23 @@ public sealed class WebViewRpcDispatcher
             }
         }
 
-        // Guard before creating target folder if source output would contain target
+        // Guard before creating target folder so an invalid target inside sourceOutputDir never leaves an orphan directory
+        if (copyExisting && !string.IsNullOrWhiteSpace(sourceOutputDir) && !string.IsNullOrWhiteSpace(targetDir))
+        {
+            string srcFull = Path.GetFullPath(sourceOutputDir.Trim().Trim('"'))
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string baseTarget = Path.GetFullPath(targetDir.Trim().Trim('"'));
+            string projectedRoot = string.IsNullOrWhiteSpace(subfolderName)
+                ? baseTarget
+                : Path.GetFullPath(Path.Combine(baseTarget, subfolderName.Trim()));
+            projectedRoot = projectedRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (projectedRoot.Equals(srcFull, StringComparison.OrdinalIgnoreCase) ||
+                projectedRoot.StartsWith(srcFull + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException("目标工作区不能位于当前临时输出目录内部，请改选其他目录。");
+            }
+        }
+
         var ws = _workspaceService.Create(targetDir, name, subfolderName, config);
         ws.Manifest.InputPath = string.IsNullOrWhiteSpace(inputPath) ? null : inputPath;
         _workspaceService.SaveManifest(ws);

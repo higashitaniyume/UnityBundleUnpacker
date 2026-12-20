@@ -15,6 +15,7 @@ param(
     [ValidateSet('All', 'App', 'Cli', 'Core', 'Frontend')]
     [string]$Target = 'All',
 
+    [string]$Version = '',
     [switch]$SkipFrontend,
     [switch]$InstallFrontendDeps,
     [switch]$Clean,
@@ -65,8 +66,26 @@ function Invoke-Native {
     }
 }
 
+function Resolve-BuildVersion {
+    param([string]$Explicit, [string]$Root)
+    if (-not [string]::IsNullOrWhiteSpace($Explicit)) {
+        return ($Explicit.Trim() -replace '^v', '')
+    }
+    $gitCmd = Get-Command 'git' -ErrorAction SilentlyContinue
+    if ($null -ne $gitCmd) {
+        try {
+            $tag = (& $gitCmd.Source -C $Root describe --tags --abbrev=0 2>$null | Select-Object -First 1)
+            if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($tag)) {
+                return ($tag.Trim() -replace '^v', '')
+            }
+        } catch {}
+    }
+    return '0.0.0-dev'
+}
+
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
-Write-Host "UnityBundleUnpacker Build | Target=$Target | Configuration=$Configuration | PS=$($PSVersionTable.PSVersion)" -ForegroundColor Green
+$ResolvedVersion = Resolve-BuildVersion -Explicit $Version -Root $RepoRoot
+Write-Host "UnityBundleUnpacker Build | Version=$ResolvedVersion | Target=$Target | Configuration=$Configuration | PS=$($PSVersionTable.PSVersion)" -ForegroundColor Green
 
 $needDotnet = ($Target -ne 'Frontend') -or $Test.IsPresent
 $needFrontend = (-not $SkipFrontend.IsPresent) -and ($Target -in @('All', 'App', 'Frontend'))
@@ -111,8 +130,8 @@ if ($Target -ne 'Frontend') {
         'Core' { $CoreProj }
     }
 
-    Write-Step "Building .NET ($Target, $Configuration)"
-    Invoke-Native -FilePath $dotnetExe -Arguments @('build', $projectToBuild, '-c', $Configuration, '--nologo')
+    Write-Step "Building .NET ($Target, $Configuration, v$ResolvedVersion)"
+    Invoke-Native -FilePath $dotnetExe -Arguments @('build', $projectToBuild, '-c', $Configuration, "-p:Version=$ResolvedVersion", '--nologo')
 }
 
 if ($Test.IsPresent) {
@@ -141,7 +160,7 @@ if ($Target -in @('All', 'App')) {
     }
 }
 if ($Target -in @('All', 'Cli')) {
-    $cliExe = [System.IO.Path]::Combine($RepoRoot, 'src', 'Unpacker.Cli', 'bin', $Configuration, 'net10.0', 'UnityBundleUnpacker.Cli.exe')
+    $cliExe = [System.IO.Path]::Combine($RepoRoot, 'src', 'Unpacker.Cli', 'bin', $Configuration, 'net10.0', 'ubuc.exe')
     if (Test-Path $cliExe) {
         Write-Host "  CLI: $cliExe"
     }

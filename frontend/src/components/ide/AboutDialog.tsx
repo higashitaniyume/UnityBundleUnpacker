@@ -31,7 +31,7 @@ export function AboutDialog({ open, onClose }: AboutDialogProps) {
 
   function copyDiagnostics() {
     const lines = [
-      `App: ${info?.appName ?? 'UnityBundleUnpacker'} v${info?.version ?? '1.0.0'}`,
+      `App: ${info?.appName ?? 'UnityBundleUnpacker'} v${info?.version ?? '-'}`,
       `Edition: ${info?.edition ?? '-'}`,
       `OS: ${info?.osVersion ?? navigator.userAgent} (${info?.architecture ?? 'x64'})`,
       `Display DPI: ${dpiPercent}%`,
@@ -64,7 +64,7 @@ export function AboutDialog({ open, onClose }: AboutDialogProps) {
                 {info?.appName ?? 'UnityBundleUnpacker'}
               </span>
               <span className="rounded-xs border border-primary/40 bg-primary/15 px-1.5 py-0.5 ide-mono text-[10.5px] font-medium text-[var(--ide-focus)]">
-                v{info?.version ?? '1.0.0'}
+                v{info?.version ?? '-'}
               </span>
               {info?.edition && (
                 <span className="rounded-xs border border-border bg-card px-1.5 py-0.5 text-[10.5px] text-muted-foreground">

@@ -1,6 +1,6 @@
 [project]
 name = "unpacker-worker"
-version = "1.0.0"
+version = "0.0.0"
 description = "Persistent UnityPy worker package for UnityBundleUnpacker"
 requires-python = ">=3.10"
 dependencies = [

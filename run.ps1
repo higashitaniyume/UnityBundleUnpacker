@@ -37,7 +37,7 @@ $RepoRoot = $PSScriptRoot
 $BuildScript = Join-Path $RepoRoot 'build.ps1'
 $FrontendDir = Join-Path $RepoRoot 'frontend'
 $AppExe = [System.IO.Path]::Combine($RepoRoot, 'src', 'Unpacker.App', 'bin', $Configuration, 'net10.0-windows', 'UnityBundleUnpacker.exe')
-$CliExe = [System.IO.Path]::Combine($RepoRoot, 'src', 'Unpacker.Cli', 'bin', $Configuration, 'net10.0', 'UnityBundleUnpacker.Cli.exe')
+$CliExe = [System.IO.Path]::Combine($RepoRoot, 'src', 'Unpacker.Cli', 'bin', $Configuration, 'net10.0', 'ubuc.exe')
 
 if ($Build.IsPresent -and $NoBuild.IsPresent) {
     throw 'Cannot specify both -Build and -NoBuild at the same time.'

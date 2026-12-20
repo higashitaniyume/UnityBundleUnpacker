@@ -67,9 +67,10 @@ public sealed class VirtualHostResourceHandler
         }
 
         // 1. Check disk WebUI/ first (Debug / local override)
-        string diskDir = Path.Combine(AppContext.BaseDirectory, "WebUI");
+        string diskDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "WebUI"));
+        string diskDirPrefix = diskDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
         string diskPath = Path.GetFullPath(Path.Combine(diskDir, relPath.Replace('/', Path.DirectorySeparatorChar)));
-        if (diskPath.StartsWith(diskDir, StringComparison.OrdinalIgnoreCase) && File.Exists(diskPath))
+        if (diskPath.StartsWith(diskDirPrefix, StringComparison.OrdinalIgnoreCase) && File.Exists(diskPath))
         {
             byte[] bytes = File.ReadAllBytes(diskPath);
             e.Response = core.Environment.CreateWebResourceResponse(
@@ -145,6 +146,15 @@ public sealed class VirtualHostResourceHandler
 
         string mime = GuessMimeType(targetFull);
         long totalLen = new FileInfo(targetFull).Length;
+        if (totalLen == 0)
+        {
+            e.Response = core.Environment.CreateWebResourceResponse(
+                new MemoryStream(Array.Empty<byte>()),
+                200,
+                "OK",
+                $"Content-Type: {mime}\r\nAccept-Ranges: bytes\r\nCache-Control: no-store\r\nContent-Length: 0");
+            return;
+        }
 
         string? rangeHeader = null;
         try { rangeHeader = e.Request.Headers.GetHeader("Range"); } catch { }
@@ -153,17 +163,50 @@ public sealed class VirtualHostResourceHandler
         {
             string spec = rangeHeader["bytes=".Length..].Split(',')[0].Trim();
             string[] parts = spec.Split('-');
-            long start = string.IsNullOrEmpty(parts[0]) ? 0 : long.Parse(parts[0]);
-            long end = parts.Length > 1 && !string.IsNullOrEmpty(parts[1])
-                ? long.Parse(parts[1])
-                : Math.Min(start + 2 * 1024 * 1024 - 1, totalLen - 1);
-
-            if (start < 0 || start >= totalLen)
+            if (parts.Length != 2)
             {
                 e.Response = core.Environment.CreateWebResourceResponse(null, 416, "Range Not Satisfiable", $"Content-Range: bytes */{totalLen}");
                 return;
             }
-            if (end >= totalLen) end = totalLen - 1;
+
+            long start;
+            long end;
+            if (string.IsNullOrEmpty(parts[0]))
+            {
+                if (!long.TryParse(parts[1], out long suffixLen) || suffixLen <= 0)
+                {
+                    e.Response = core.Environment.CreateWebResourceResponse(null, 416, "Range Not Satisfiable", $"Content-Range: bytes */{totalLen}");
+                    return;
+                }
+                start = Math.Max(0, totalLen - suffixLen);
+                end = totalLen - 1;
+            }
+            else
+            {
+                if (!long.TryParse(parts[0], out start) || start < 0 || start >= totalLen)
+                {
+                    e.Response = core.Environment.CreateWebResourceResponse(null, 416, "Range Not Satisfiable", $"Content-Range: bytes */{totalLen}");
+                    return;
+                }
+
+                if (string.IsNullOrEmpty(parts[1]))
+                {
+                    end = Math.Min(start + 2 * 1024 * 1024 - 1, totalLen - 1);
+                }
+                else if (!long.TryParse(parts[1], out end) || end < start)
+                {
+                    e.Response = core.Environment.CreateWebResourceResponse(null, 416, "Range Not Satisfiable", $"Content-Range: bytes */{totalLen}");
+                    return;
+                }
+                else
+                {
+                    end = Math.Min(end, totalLen - 1);
+                }
+            }
+
+            const long maxChunkBytes = 4 * 1024 * 1024;
+            if (end - start + 1 > maxChunkBytes)
+                end = start + maxChunkBytes - 1;
 
             int chunkLen = (int)(end - start + 1);
             byte[] buf = new byte[chunkLen];
@@ -173,13 +216,13 @@ public sealed class VirtualHostResourceHandler
                 fs.ReadExactly(buf, 0, chunkLen);
             }
 
-            string headers = $"Content-Type: {mime}\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {start}-{end}/{totalLen}\r\nContent-Length: {chunkLen}";
+            string headers = $"Content-Type: {mime}\r\nAccept-Ranges: bytes\r\nCache-Control: no-store\r\nContent-Range: bytes {start}-{end}/{totalLen}\r\nContent-Length: {chunkLen}";
             e.Response = core.Environment.CreateWebResourceResponse(new MemoryStream(buf), 206, "Partial Content", headers);
             return;
         }
 
         byte[] allBytes = File.ReadAllBytes(targetFull);
-        string okHeaders = $"Content-Type: {mime}\r\nAccept-Ranges: bytes\r\nContent-Length: {allBytes.Length}";
+        string okHeaders = $"Content-Type: {mime}\r\nAccept-Ranges: bytes\r\nCache-Control: no-store\r\nContent-Length: {allBytes.Length}";
         e.Response = core.Environment.CreateWebResourceResponse(new MemoryStream(allBytes), 200, "OK", okHeaders);
     }
 

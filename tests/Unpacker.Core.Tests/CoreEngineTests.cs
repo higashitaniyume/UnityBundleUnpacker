@@ -526,4 +526,106 @@ public class CoreEngineTests
             if (Directory.Exists(outDir)) Directory.Delete(outDir, recursive: true);
         }
     }
+
+    [Fact]
+    public async Task UnpackOrchestrator_TargetedOnlyBundleIds_DoesNotDecodeUnrelatedLooseAudio()
+    {
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"ubu_target_{Guid.NewGuid():N}");
+        string outDir = Path.Combine(tempRoot, "out");
+        Directory.CreateDirectory(tempRoot);
+
+        try
+        {
+            var fakeAudio = new RecordingAudioService();
+            var precomputedScan = new ScanResult(
+                InputPath: Path.GetFullPath(tempRoot),
+                IsZipInput: false,
+                IsSlowOrNetworkDrive: false,
+                DriveWarning: "",
+                TotalBundles: 1,
+                TotalBundleBytes: 64,
+                ObfuscatedBundleCount: 0,
+                DetectedPrefixes: new(),
+                UnityVersions: new(),
+                CatalogCount: 0,
+                ChainedBundleCount: 0,
+                MissingExternalCabCount: 0,
+                LooseAudioCount: 1,
+                ScanElapsedSeconds: 0.01,
+                Bundles:
+                [
+                    new BundleFileEntry(
+                        Id: "b_sprite",
+                        SourcePath: Path.Combine(tempRoot, "sprite.bundle"),
+                        RelativePath: "sprite.bundle",
+                        FileName: "sprite.bundle",
+                        FileSize: 64,
+                        HeaderOffset: 0,
+                        StrippedPrefixHex: null,
+                        StrippedPrefixAscii: null,
+                        Magic: "UnityFS",
+                        UnityVersion: "2022.3.62f3",
+                        FromZip: false,
+                        ZipEntryPath: null,
+                        CabNames: [],
+                        ExternalCabRefs: [],
+                        DirectDependencyIds: [],
+                        TransitiveDependencyIds: [],
+                        MissingCabRefs: [],
+                        CatalogEntries: []
+                    )
+                ],
+                LooseAudioFiles:
+                [
+                    new LooseAudioEntry(Path.Combine(tempRoot, "unrelated.bnk"), "unrelated.bnk", "unrelated.bnk", ".bnk", 128)
+                ],
+                CatalogPaths: [],
+                Warnings: []
+            );
+
+            var orchestrator = new UnpackOrchestrator(
+                new PythonEnvironmentManager(),
+                audioService: fakeAudio);
+
+            // Target a nonexistent bundle id so 0 worker jobs run, proving loose audio is skipped when OnlyBundleIds is set
+            var summary = await orchestrator.RunAsync(
+                new UnpackOptions
+                {
+                    InputPath = tempRoot,
+                    OutputDir = outDir,
+                    ExportTypes = ["Audio", "Sprite"],
+                    DecodeWwiseAudio = true,
+                    IncludeLooseAudio = true,
+                    OnlyBundleIds = ["nonexistent_target_id"]
+                },
+                precomputedScan: precomputedScan);
+
+            Assert.Equal(0, summary.BundlesTotal);
+            Assert.Equal(0, fakeAudio.CallCount);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    private sealed class RecordingAudioService : IWwiseAudioService
+    {
+        public int CallCount { get; private set; }
+
+        public Task<List<AudioTrackManifestEntry>> DecodeAllAsync(
+            IReadOnlyList<string> bnkPaths,
+            IReadOnlyList<LooseAudioEntry> looseAudioFiles,
+            string outputRoot,
+            string vgmstreamCliPath,
+            bool ignoreLoops,
+            int maxConcurrency,
+            Action<UnpackProgressEvent>? onProgress,
+            CancellationToken ct,
+            Action<UnpackLogEvent>? onLog = null)
+        {
+            CallCount++;
+            return Task.FromResult(new List<AudioTrackManifestEntry>());
+        }
+    }
 }

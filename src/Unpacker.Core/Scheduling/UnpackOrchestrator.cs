@@ -484,9 +484,11 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
             }
 
             // Decode Wwise (.bnk / .pck / .wem) audio via C# HIRC + vgmstream-cli
+            // When targeting specific bundles (OnlyBundleIds), only decode SoundBanks extracted from those bundles — never unrelated loose audio in the directory.
             var audioTracks = new List<AudioTrackManifestEntry>();
             bool wantAudio = !wasCancelled && options.DecodeWwiseAudio && options.ExportTypes.Contains("Audio", StringComparer.OrdinalIgnoreCase);
-            var looseAudio = options.IncludeLooseAudio ? scan.LooseAudioFiles : [];
+            bool targetedBundleRun = options.OnlyBundleIds is { Count: > 0 };
+            var looseAudio = options.IncludeLooseAudio && !targetedBundleRun ? scan.LooseAudioFiles : [];
 
             if (wantAudio && (extractedBanks.Count > 0 || looseAudio.Count > 0))
             {

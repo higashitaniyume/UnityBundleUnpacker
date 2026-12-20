@@ -10,7 +10,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = '1.0.0',
+    [string]$Version = '',
     [string]$PythonEmbedVersion = '3.12.10',
     [string]$PipIndexUrl = '',
     [string]$InnoCompilerPath = '',
@@ -171,6 +171,21 @@ function Install-EmbeddedPython {
     if ($LASTEXITCODE -ne 0) { throw "Embedded Python worker handshake failed: $shutdownOut" }
 }
 
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    $gitCmd = Get-Command 'git' -ErrorAction SilentlyContinue
+    if ($null -ne $gitCmd) {
+        try {
+            $tag = (& $gitCmd.Source -C $RepoRoot describe --tags --abbrev=0 2>$null | Select-Object -First 1)
+            if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($tag)) {
+                $Version = $tag.Trim() -replace '^v', ''
+            }
+        } catch {}
+    }
+    if ([string]::IsNullOrWhiteSpace($Version)) { $Version = '0.0.0-dev' }
+} else {
+    $Version = $Version.Trim() -replace '^v', ''
+}
+
 Write-Host "=== UnityBundleUnpacker Release Packager v$Version (PS=$($PSVersionTable.PSVersion)) ===" -ForegroundColor Cyan
 
 $dotnetExe = Resolve-Tool -Names @('dotnet.exe', 'dotnet') -Hint 'Install .NET 10 SDK.'
@@ -237,7 +252,7 @@ Copy-CommonExtras -TargetDir $fullDir
 Install-EmbeddedPython -TargetStageDir $fullDir -PyExe $pythonExe
 
 # Verify merged CLI + bundled embedded Python inside Full stage
-$fullCliExe = Join-Path $fullDir 'UnityBundleUnpacker.Cli.exe'
+$fullCliExe = Join-Path $fullDir 'ubuc.exe'
 $fullEnvJson = & $fullCliExe env --json
 if ($LASTEXITCODE -ne 0) { throw "Full stage CLI env verification failed (exit=$LASTEXITCODE)" }
 $fullEnv = ($fullEnvJson -join "`n") | ConvertFrom-Json
@@ -273,7 +288,7 @@ Copy-MissingFiles -FromDir $fwCliTmp -ToDir $fwDir
 Copy-CommonExtras -TargetDir $fwDir
 
 # Verify merged CLI inside Framework stage
-$fwCliExe = Join-Path $fwDir 'UnityBundleUnpacker.Cli.exe'
+$fwCliExe = Join-Path $fwDir 'ubuc.exe'
 & $fwCliExe --help | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "Framework stage CLI smoke test failed (exit=$LASTEXITCODE)" }
 Write-Host '  Framework stage CLI verified.' -ForegroundColor Green

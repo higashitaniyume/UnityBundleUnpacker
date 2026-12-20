@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version string for manual dry-run build (e.g. 1.0.0)"
+        description: "Optional version override for manual dry-run build (defaults to latest Git tag)"
         required: false
-        default: "1.0.0"
+        default: ""
 
 permissions:
   contents: write
@@ -22,6 +22,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up .NET 10
         uses: actions/setup-dotnet@v4
@@ -72,7 +74,12 @@ jobs:
             $ver = $tag -replace '^v', ''
           } else {
             $raw = "${{ inputs.version }}"
-            $ver = if ([string]::IsNullOrWhiteSpace($raw)) { "1.0.0" } else { $raw -replace '^v', '' }
+            if ([string]::IsNullOrWhiteSpace($raw)) {
+              $latest = (git describe --tags --abbrev=0 2>$null | Select-Object -First 1)
+              $ver = if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($latest)) { $latest.Trim() -replace '^v', '' } else { "0.0.0-dev" }
+            } else {
+              $ver = $raw -replace '^v', ''
+            }
             $tag = "v$ver"
           }
           $safeVer = $ver -replace '[^0-9A-Za-z._-]', '-'
