@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using System.Windows;
@@ -22,6 +23,7 @@ public sealed class WebViewRpcDispatcher
     private readonly IPythonEnvironmentService _envService;
     private readonly IBundleIndexingService _indexer;
     private readonly IUnpackOrchestrator _orchestrator;
+    private readonly IWwiseAudioService _audioService;
     private readonly IAssetBrowserService _browser;
     private readonly ISettingsStore _settingsStore;
     private readonly VirtualHostResourceHandler _resourceHandler;
@@ -32,11 +34,13 @@ public sealed class WebViewRpcDispatcher
     private ScanResult? _lastScan;
     private CancellationTokenSource? _activeJobCts;
     private long _lastProgressTickMs;
+    private string? _lastProgressPhase;
 
     public WebViewRpcDispatcher(
         IPythonEnvironmentService envService,
         IBundleIndexingService indexer,
         IUnpackOrchestrator orchestrator,
+        IWwiseAudioService audioService,
         IAssetBrowserService browser,
         ISettingsStore settingsStore,
         VirtualHostResourceHandler resourceHandler,
@@ -47,6 +51,7 @@ public sealed class WebViewRpcDispatcher
         _envService = envService;
         _indexer = indexer;
         _orchestrator = orchestrator;
+        _audioService = audioService;
         _browser = browser;
         _settingsStore = settingsStore;
         _resourceHandler = resourceHandler;
@@ -55,7 +60,15 @@ public sealed class WebViewRpcDispatcher
         _logger = logger;
     }
 
-    public void CancelActiveJob() => _activeJobCts?.Cancel();
+    public void CancelActiveJob()
+    {
+        var cts = Volatile.Read(ref _activeJobCts);
+        if (cts is not null)
+        {
+            try { cts.Cancel(); }
+            catch (ObjectDisposedException) { }
+        }
+    }
 
     public async Task HandleMessageAsync(
         Window owner,
@@ -88,6 +101,8 @@ public sealed class WebViewRpcDispatcher
                 "window.minimize" => MinimizeWindow(owner),
                 "window.toggleMaximize" => ToggleMaximizeWindow(owner),
                 "window.close" => CloseWindow(owner),
+                "window.resize" => ResizeWindow(owner, param),
+                "window.drag" => DragWindow(owner),
                 "window.setTitle" => SetWindowTitle(owner, param),
                 "window.setTheme" => SetWindowTheme(owner, param),
                 "settings.get" => _settingsStore.Load(),
@@ -100,6 +115,7 @@ public sealed class WebViewRpcDispatcher
                 "scan.run" => await RunScanAsync(param, EmitEvent),
                 "unpack.start" => await RunUnpackAsync(param, EmitEvent),
                 "unpack.cancel" => CancelJobDto(),
+                "audio.decode" => await DecodeAudioAsync(param, EmitEvent),
                 "browser.categories" => GetCategories(param),
                 "browser.list" => ListFiles(param),
                 "browser.readText" => ReadText(param),
@@ -219,13 +235,132 @@ public sealed class WebViewRpcDispatcher
 
     private object CancelJobDto()
     {
-        var cts = Volatile.Read(ref _activeJobCts);
-        if (cts is not null)
-        {
-            try { cts.Cancel(); }
-            catch (ObjectDisposedException) { }
-        }
+        CancelActiveJob();
         return new { cancelled = true };
+    }
+
+    private async Task<object> DecodeAudioAsync(JsonElement param, Action<string, object> emitEvent)
+    {
+        string outputDir = GetString(param, "outputDir") ?? _resourceHandler.PreviewRoot ?? "";
+        if (string.IsNullOrWhiteSpace(outputDir))
+            throw new InvalidOperationException("请先指定有效的输出目录。");
+        Directory.CreateDirectory(outputDir);
+
+        string sourceDir = GetString(param, "sourceDir") ?? outputDir;
+        if (string.IsNullOrWhiteSpace(sourceDir) || !Directory.Exists(sourceDir))
+            throw new InvalidOperationException("源文件目录不存在。");
+
+        string fullSourceRoot = Path.GetFullPath(sourceDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            + Path.DirectorySeparatorChar;
+
+        var relPaths = new List<string>();
+        if (param.ValueKind == JsonValueKind.Object &&
+            param.TryGetProperty("relativePaths", out var arr) &&
+            arr.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var el in arr.EnumerateArray())
+            {
+                string? rp = el.GetString();
+                if (!string.IsNullOrWhiteSpace(rp)) relPaths.Add(rp);
+            }
+        }
+        if (relPaths.Count == 0)
+            throw new InvalidOperationException("未指定需要解码的 Wwise 音频文件。");
+
+        bool ignoreLoops = true;
+        if (param.ValueKind == JsonValueKind.Object && param.TryGetProperty("ignoreLoops", out var ilEl) && ilEl.ValueKind is JsonValueKind.True or JsonValueKind.False)
+        {
+            ignoreLoops = ilEl.GetBoolean();
+        }
+
+        var bnkPaths = new List<string>();
+        var looseEntries = new List<LooseAudioEntry>();
+        foreach (string rel in relPaths)
+        {
+            string norm = rel.Replace('/', Path.DirectorySeparatorChar).TrimStart(Path.DirectorySeparatorChar);
+            string candidate = Path.GetFullPath(Path.Combine(sourceDir, norm));
+            if (!candidate.StartsWith(fullSourceRoot, StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException($"路径越界: {rel}");
+            if (!File.Exists(candidate)) continue;
+
+            string ext = Path.GetExtension(candidate).ToLowerInvariant();
+            if (ext == ".bnk")
+            {
+                bnkPaths.Add(candidate);
+            }
+            else if (ext is ".pck" or ".wem")
+            {
+                var fi = new FileInfo(candidate);
+                looseEntries.Add(new LooseAudioEntry(candidate, rel.Replace('\\', '/'), fi.Name, ext, fi.Length));
+            }
+        }
+
+        if (bnkPaths.Count == 0 && looseEntries.Count == 0)
+            throw new InvalidOperationException("所选文件中没有可解码的 .bnk / .pck / .wem 音频文件。");
+
+        var env = await _envService.InspectAsync();
+        if (string.IsNullOrWhiteSpace(env.VgmstreamPath) || !File.Exists(env.VgmstreamPath))
+            throw new InvalidOperationException("未找到内置 vgmstream-cli.exe，无法解码 Wwise 音频。");
+
+        var cts = new CancellationTokenSource();
+        if (Interlocked.CompareExchange(ref _activeJobCts, cts, null) is not null)
+        {
+            cts.Dispose();
+            throw new InvalidOperationException("已有解包或解码任务正在运行，请先等待或停止。");
+        }
+
+        var sw = Stopwatch.StartNew();
+        _resourceHandler.PreviewRoot = outputDir;
+        try
+        {
+            var tracks = await _audioService.DecodeAllAsync(
+                bnkPaths,
+                looseEntries,
+                outputDir,
+                env.VgmstreamPath,
+                ignoreLoops,
+                Math.Clamp(Environment.ProcessorCount, 2, 8),
+                ev => EmitThrottledProgress(ev, emitEvent),
+                cts.Token);
+
+            sw.Stop();
+            int decodedOk = tracks.Count(t => t.Success);
+            int failed = tracks.Count(t => !t.Success);
+            EmitThrottledProgress(
+                new UnpackProgressEvent("done", tracks.Count, tracks.Count, decodedOk, failed, sw.Elapsed.TotalSeconds, null, $"Wwise 音频解码完成（成功 {decodedOk}，失败 {failed}）"),
+                emitEvent);
+
+            return new
+            {
+                cancelled = false,
+                elapsedSeconds = Math.Round(sw.Elapsed.TotalSeconds, 2),
+                decodedOk,
+                failed,
+                outputFolder = "Audio/Decoded",
+                tracks
+            };
+        }
+        catch (OperationCanceledException)
+        {
+            sw.Stop();
+            EmitThrottledProgress(
+                new UnpackProgressEvent("cancelled", 0, 0, 0, 0, sw.Elapsed.TotalSeconds, null, "Wwise 音频解码已停止"),
+                emitEvent);
+            return new
+            {
+                cancelled = true,
+                elapsedSeconds = Math.Round(sw.Elapsed.TotalSeconds, 2),
+                decodedOk = 0,
+                failed = 0,
+                outputFolder = "Audio/Decoded",
+                tracks = Array.Empty<AudioTrackManifestEntry>()
+            };
+        }
+        finally
+        {
+            var prev = Interlocked.Exchange(ref _activeJobCts, null);
+            prev?.Dispose();
+        }
     }
 
     private object GetCategories(JsonElement param)
@@ -290,6 +425,25 @@ public sealed class WebViewRpcDispatcher
     private static object CloseWindow(Window owner)
     {
         SystemCommands.CloseWindow(owner);
+        return new { ok = true };
+    }
+
+    private static object ResizeWindow(Window owner, JsonElement param)
+    {
+        string edge = GetString(param, "edge") ?? "";
+        if (owner is MainWindow mw && !string.IsNullOrWhiteSpace(edge))
+        {
+            owner.Dispatcher.BeginInvoke(() => mw.BeginNativeResize(edge));
+        }
+        return new { ok = true };
+    }
+
+    private static object DragWindow(Window owner)
+    {
+        if (owner is MainWindow mw)
+        {
+            owner.Dispatcher.BeginInvoke(mw.BeginNativeDrag);
+        }
         return new { ok = true };
     }
 
@@ -376,8 +530,10 @@ public sealed class WebViewRpcDispatcher
     private void EmitThrottledProgress(UnpackProgressEvent ev, Action<string, object> emitEvent)
     {
         long now = Environment.TickCount64;
-        bool force = ev.Completed == 0 || ev.Completed >= ev.Total || ev.Phase is "done" or "cancelled" or "discover";
-        if (!force && now - Interlocked.Read(ref _lastProgressTickMs) < 120) return;
+        string? prevPhase = Interlocked.Exchange(ref _lastProgressPhase, ev.Phase);
+        bool phaseChanged = !string.Equals(prevPhase, ev.Phase, StringComparison.Ordinal);
+        bool force = phaseChanged || ev.Completed == 0 || (ev.Total > 0 && ev.Completed >= ev.Total) || ev.Phase is "done" or "cancelled" or "discover";
+        if (!force && now - Interlocked.Read(ref _lastProgressTickMs) < 110) return;
         Interlocked.Exchange(ref _lastProgressTickMs, now);
         emitEvent("progress", ev);
     }

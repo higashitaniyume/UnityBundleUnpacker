@@ -29,9 +29,29 @@ public static class BundleDependencyIndexer
         CancellationToken ct = default)
     {
         var sw = Stopwatch.StartNew();
-        onProgress?.Invoke(new UnpackProgressEvent("discover", 0, 0, 0, 0, 0, inputPath, "正在扫描目录与文件头..."));
+        onProgress?.Invoke(new UnpackProgressEvent("discover", 0, 0, 0, 0, 0, Path.GetFileName(inputPath), "正在扫描目录与文件头...", Detail: inputPath));
 
-        var discovery = BundleScanner.Scan(inputPath, ct);
+        var discovery = BundleScanner.Scan(
+            inputPath,
+            ct,
+            (rel, visited, totalEntries, foundBundles) =>
+            {
+                onProgress?.Invoke(new UnpackProgressEvent(
+                    Phase: "discover",
+                    Completed: visited,
+                    Total: totalEntries,
+                    ExportedFiles: foundBundles,
+                    ErrorCount: 0,
+                    ElapsedSeconds: sw.Elapsed.TotalSeconds,
+                    CurrentItem: rel,
+                    Message: totalEntries > 0
+                        ? $"正在扫描压缩包条目 ({visited}/{totalEntries} · 已识别 {foundBundles} 个 Bundle)"
+                        : $"正在扫描目录与文件头 (已检查 {visited} 项 · 已识别 {foundBundles} 个 Bundle)",
+                    ActiveWorkers: 1,
+                    ActiveItems: [rel],
+                    Detail: rel
+                ));
+            });
 
         // 1. Parse all discovered Addressables catalogs
         var catalogByBundle = new Dictionary<string, List<CatalogAssetEntry>>(StringComparer.OrdinalIgnoreCase);
@@ -61,8 +81,27 @@ public static class BundleDependencyIndexer
 
         // 2. Parallel CAB & m_Externals indexing
         int total = discovery.Bundles.Count;
+        long indexTotalBytes = discovery.Bundles.Sum(b => b.FileSize);
+        long processedBytes = 0;
         var indexed = new ConcurrentBag<IndexedBundleMeta>();
         int completed = 0;
+
+        if (total > 0)
+        {
+            onProgress?.Invoke(new UnpackProgressEvent(
+                Phase: "index",
+                Completed: 0,
+                Total: total,
+                ExportedFiles: 0,
+                ErrorCount: 0,
+                ElapsedSeconds: sw.Elapsed.TotalSeconds,
+                CurrentItem: discovery.Bundles[0].RelativePath,
+                Message: $"正在构建 CAB 依赖图 (0/{total})",
+                ProcessedBytes: 0,
+                TotalBytes: indexTotalBytes,
+                ActiveWorkers: discovery.IsZipInput ? 1 : Math.Clamp(Environment.ProcessorCount, 2, 12)
+            ));
+        }
 
         if (discovery.IsZipInput)
         {
@@ -70,6 +109,7 @@ public static class BundleDependencyIndexer
             // For speed when scanning ZIP: read lightweight header + CABs in bounded parallel batches
             using var zip = ZipFile.OpenRead(discovery.InputPath);
             var entryLookup = zip.Entries.ToDictionary(e => e.FullName, e => e, StringComparer.Ordinal);
+            long lastTick = 0;
             foreach (var cand in discovery.Bundles)
             {
                 ct.ThrowIfCancellationRequested();
@@ -80,29 +120,76 @@ public static class BundleDependencyIndexer
                 ms.Position = 0;
                 indexed.Add(IndexFromSeekableStream(cand, ms));
                 int c = Interlocked.Increment(ref completed);
-                if (c % 50 == 0 || c == total)
+                long pb = Interlocked.Add(ref processedBytes, cand.FileSize);
+                long now = Environment.TickCount64;
+                if (c % 10 == 0 || c == total || now - lastTick >= 140)
                 {
-                    onProgress?.Invoke(new UnpackProgressEvent("index", c, total, 0, 0, sw.Elapsed.TotalSeconds, cand.RelativePath, $"正在索引依赖图 ({c}/{total})"));
+                    lastTick = now;
+                    onProgress?.Invoke(new UnpackProgressEvent(
+                        Phase: "index",
+                        Completed: c,
+                        Total: total,
+                        ExportedFiles: 0,
+                        ErrorCount: 0,
+                        ElapsedSeconds: sw.Elapsed.TotalSeconds,
+                        CurrentItem: cand.RelativePath,
+                        Message: $"正在索引依赖图 ({c}/{total})",
+                        ProcessedBytes: pb,
+                        TotalBytes: indexTotalBytes,
+                        ActiveWorkers: 1,
+                        ActiveItems: [cand.RelativePath],
+                        Detail: $"解析 UnityFS 头与 CAB 引用: {cand.RelativePath}"
+                    ));
                 }
             }
         }
         else
         {
+            int maxDop = Math.Clamp(Environment.ProcessorCount, 2, 12);
+            var activeIndexing = new ConcurrentDictionary<int, string>();
+            long lastTick = 0;
             Parallel.ForEach(
                 discovery.Bundles,
                 new ParallelOptions
                 {
-                    MaxDegreeOfParallelism = Math.Clamp(Environment.ProcessorCount, 2, 12),
+                    MaxDegreeOfParallelism = maxDop,
                     CancellationToken = ct
                 },
                 cand =>
                 {
-                    using var fs = new FileStream(cand.SourcePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 65536);
-                    indexed.Add(IndexFromSeekableStream(cand, fs));
-                    int c = Interlocked.Increment(ref completed);
-                    if (c % 50 == 0 || c == total)
+                    int tid = Environment.CurrentManagedThreadId;
+                    activeIndexing[tid] = cand.RelativePath;
+                    try
                     {
-                        onProgress?.Invoke(new UnpackProgressEvent("index", c, total, 0, 0, sw.Elapsed.TotalSeconds, cand.RelativePath, $"正在索引依赖图 ({c}/{total})"));
+                        using var fs = new FileStream(cand.SourcePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 65536);
+                        indexed.Add(IndexFromSeekableStream(cand, fs));
+                    }
+                    finally
+                    {
+                        activeIndexing.TryRemove(tid, out _);
+                    }
+                    int c = Interlocked.Increment(ref completed);
+                    long pb = Interlocked.Add(ref processedBytes, cand.FileSize);
+                    long now = Environment.TickCount64;
+                    if (c % 15 == 0 || c == total || now - Interlocked.Read(ref lastTick) >= 140)
+                    {
+                        Interlocked.Exchange(ref lastTick, now);
+                        var activeList = activeIndexing.Values.Take(6).ToList();
+                        onProgress?.Invoke(new UnpackProgressEvent(
+                            Phase: "index",
+                            Completed: c,
+                            Total: total,
+                            ExportedFiles: 0,
+                            ErrorCount: 0,
+                            ElapsedSeconds: sw.Elapsed.TotalSeconds,
+                            CurrentItem: cand.RelativePath,
+                            Message: $"正在索引依赖图 ({c}/{total})",
+                            ProcessedBytes: pb,
+                            TotalBytes: indexTotalBytes,
+                            ActiveWorkers: Math.Max(1, activeIndexing.Count),
+                            ActiveItems: activeList.Count > 0 ? activeList : [cand.RelativePath],
+                            Detail: $"CAB 与 m_Externals 解析: {cand.RelativePath}"
+                        ));
                     }
                 });
         }

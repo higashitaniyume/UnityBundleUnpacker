@@ -32,6 +32,7 @@ export function IdeTitleBar({ panels, onFocusOrOpenPanel, onApplyLayoutPreset }:
     outputDir,
     scanning,
     unpacking,
+    decodingAudio,
     env,
     autoScanOnSelect,
     windowMaximized,
@@ -50,7 +51,7 @@ export function IdeTitleBar({ panels, onFocusOrOpenPanel, onApplyLayoutPreset }:
     enterWorkbench,
   } = useUnpackerStore();
 
-  const isBusy = scanning || unpacking;
+  const isBusy = scanning || unpacking || decodingAudio;
 
   const titleLabel = (() => {
     if (viewMode === 'welcome') return 'Unity Bundle Unpacker';
@@ -173,7 +174,7 @@ export function IdeTitleBar({ panels, onFocusOrOpenPanel, onApplyLayoutPreset }:
                   <span>执行全量解包 + 音频解码</span>
                   <span className="text-[11px] opacity-60">F6</span>
                 </Menubar.Item>
-                <Menubar.Item className={itemCls} onSelect={cancelUnpack} disabled={!unpacking}>
+                <Menubar.Item className={itemCls} onSelect={cancelUnpack} disabled={!(unpacking || decodingAudio)}>
                   <span>停止当前任务</span>
                 </Menubar.Item>
               </Menubar.Content>

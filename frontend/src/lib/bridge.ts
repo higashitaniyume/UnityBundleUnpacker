@@ -111,6 +111,20 @@ export interface UnpackProgressEvent {
   elapsedSeconds: number;
   currentItem: string | null;
   message: string | null;
+  processedBytes?: number;
+  totalBytes?: number;
+  activeWorkers?: number;
+  activeItems?: string[] | null;
+  detail?: string | null;
+}
+
+export interface AudioDecodeResult {
+  cancelled: boolean;
+  elapsedSeconds: number;
+  decodedOk: number;
+  failed: number;
+  outputFolder: string;
+  tracks: AudioTrackManifestEntry[];
 }
 
 export interface UnpackError {

@@ -8,8 +8,17 @@ import {
   type SortingState,
 } from '@tanstack/react-table';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { AlertTriangle, ArrowUpDown, Folder, FolderSearch, Play, X } from 'lucide-react';
-import type { BundleFileEntry } from '@/lib/bridge';
+import { AlertTriangle, ArrowUpDown, CheckSquare, Copy, Folder, FolderOpen, FolderSearch, Play, Square, X } from 'lucide-react';
+import { toast } from 'sonner';
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuLabel,
+  ContextMenuSeparator,
+  ContextMenuTrigger,
+} from '@/components/ui/context-menu';
+import { bridge, type BundleFileEntry } from '@/lib/bridge';
 import { folderContainsPath } from '@/lib/fileTree';
 import { formatBytes } from '@/lib/utils';
 import { useUnpackerStore } from '@/store/useUnpackerStore';
@@ -23,6 +32,7 @@ export function BundleGridPanel() {
     checkedBundleIds,
     scanning,
     unpacking,
+    decodingAudio,
     env,
     outputDir,
     selectBundleFolder,
@@ -32,6 +42,12 @@ export function BundleGridPanel() {
     openInputSource,
     runUnpack,
   } = useUnpackerStore();
+
+  const isBusy = scanning || unpacking || decodingAudio;
+
+  function copyVal(label: string, val: string) {
+    navigator.clipboard?.writeText(val).then(() => toast.success(`已复制${label}`));
+  }
 
   const [query, setQuery] = useState('');
   const [sorting, setSorting] = useState<SortingState>([{ id: 'fileSize', desc: true }]);
@@ -209,7 +225,7 @@ export function BundleGridPanel() {
           {checkedBundleIds.length > 0 && (
             <button
               type="button"
-              disabled={scanning || unpacking || !outputDir.trim() || !env?.readyToUnpack}
+              disabled={isBusy || !outputDir.trim() || !env?.readyToUnpack}
               onClick={() => runUnpack(checkedBundleIds)}
               className="inline-flex h-6 items-center gap-1 rounded-xs bg-primary px-2 text-[11px] font-medium text-primary-foreground hover:opacity-90 disabled:opacity-40 cursor-pointer shrink-0"
             >
@@ -304,35 +320,93 @@ export function BundleGridPanel() {
               const row = rows[vr.index];
               const b = row.original;
               const selected = b.id === selectedBundleId;
+              const isChecked = checkedSet.has(b.id);
               return (
-                <div
-                  key={row.id}
-                  onClick={() => selectBundle(b.id)}
-                  style={{
-                    position: 'absolute',
-                    top: 0,
-                    left: 0,
-                    width: '100%',
-                    height: vr.size,
-                    transform: `translateY(${vr.start}px)`,
-                  }}
-                  className={`flex items-center border-b border-border/40 cursor-pointer ${
-                    selected ? 'bg-primary/25' : vr.index % 2 === 1 ? 'bg-secondary/25 hover:bg-accent' : 'hover:bg-accent'
-                  }`}
-                >
-                  {row.getVisibleCells().map((cell) => (
+                <ContextMenu key={row.id}>
+                  <ContextMenuTrigger asChild>
                     <div
-                      key={cell.id}
+                      onClick={() => selectBundle(b.id)}
+                      onContextMenu={() => selectBundle(b.id)}
                       style={{
-                        width: cell.column.getSize(),
-                        flex: cell.column.id === 'relativePath' || cell.column.id === 'catalog' ? '1 1 0' : '0 0 auto',
+                        position: 'absolute',
+                        top: 0,
+                        left: 0,
+                        width: '100%',
+                        height: vr.size,
+                        transform: `translateY(${vr.start}px)`,
                       }}
-                      className={cell.column.id === 'select' ? 'flex items-center justify-center' : 'px-2 min-w-0'}
+                      className={`flex items-center border-b border-border/40 cursor-pointer ${
+                        selected ? 'bg-primary/25' : vr.index % 2 === 1 ? 'bg-secondary/25 hover:bg-accent' : 'hover:bg-accent'
+                      }`}
                     >
-                      {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                      {row.getVisibleCells().map((cell) => (
+                        <div
+                          key={cell.id}
+                          style={{
+                            width: cell.column.getSize(),
+                            flex: cell.column.id === 'relativePath' || cell.column.id === 'catalog' ? '1 1 0' : '0 0 auto',
+                          }}
+                          className={cell.column.id === 'select' ? 'flex items-center justify-center' : 'px-2 min-w-0'}
+                        >
+                          {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                        </div>
+                      ))}
                     </div>
-                  ))}
-                </div>
+                  </ContextMenuTrigger>
+                  <ContextMenuContent>
+                    <ContextMenuLabel>{b.fileName}</ContextMenuLabel>
+                    <ContextMenuSeparator />
+                    <ContextMenuItem
+                      disabled={isBusy || !outputDir.trim() || !env?.readyToUnpack}
+                      onSelect={() => runUnpack([b.id])}
+                    >
+                      <Play className="h-3.5 w-3.5 text-sky-400" />
+                      <span>立即单包解包</span>
+                    </ContextMenuItem>
+                    {checkedBundleIds.length > 0 && (
+                      <ContextMenuItem
+                        disabled={isBusy || !outputDir.trim() || !env?.readyToUnpack}
+                        onSelect={() => runUnpack(checkedBundleIds)}
+                      >
+                        <Play className="h-3.5 w-3.5 text-emerald-400" />
+                        <span>解包已勾选 Bundle ({checkedBundleIds.length})</span>
+                      </ContextMenuItem>
+                    )}
+                    <ContextMenuItem onSelect={() => toggleCheckedBundle(b.id)}>
+                      {isChecked ? <Square className="h-3.5 w-3.5" /> : <CheckSquare className="h-3.5 w-3.5" />}
+                      <span>{isChecked ? '取消勾选此行' : '勾选加入批量解包'}</span>
+                    </ContextMenuItem>
+                    <ContextMenuSeparator />
+                    {!b.fromZip && (
+                      <ContextMenuItem onSelect={() => bridge.call('shell.openPath', { path: b.sourcePath, select: true })}>
+                        <FolderOpen className="h-3.5 w-3.5 text-amber-500" />
+                        <span>在资源管理器中定位</span>
+                      </ContextMenuItem>
+                    )}
+                    <ContextMenuItem onSelect={() => copyVal('相对路径', b.relativePath)}>
+                      <Copy className="h-3.5 w-3.5" />
+                      <span>复制相对路径</span>
+                    </ContextMenuItem>
+                    {!b.fromZip && (
+                      <ContextMenuItem onSelect={() => copyVal('完整路径', b.sourcePath)}>
+                        <Copy className="h-3.5 w-3.5" />
+                        <span>复制完整路径</span>
+                      </ContextMenuItem>
+                    )}
+                    {b.cabNames[0] && (
+                      <ContextMenuItem onSelect={() => copyVal('主 CAB 名称', b.cabNames[0])}>
+                        <Copy className="h-3.5 w-3.5" />
+                        <span>复制主 CAB 名称</span>
+                      </ContextMenuItem>
+                    )}
+                    {b.catalogEntries[0]?.primaryKey && (
+                      <ContextMenuItem onSelect={() => copyVal('Addressables Key', b.catalogEntries[0].primaryKey)}>
+                        <Copy className="h-3.5 w-3.5" />
+                        <span>复制 Addressables Key</span>
+                      </ContextMenuItem>
+                    )}
+                  </ContextMenuContent>
+                </ContextMenu>
               );
             })}
           </div>

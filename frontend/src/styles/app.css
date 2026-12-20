@@ -296,6 +296,44 @@ progress.ide-progress::-moz-progress-bar {
   to { translate: 100cqi; }
 }
 
+progress.ide-progress.ide-progress-banner {
+  width: 100%;
+  height: 6px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--ide-fg) 14%, transparent);
+  --progress-bar-radius: 3px;
+  --progress-bar-fill: var(--ide-accent);
+}
+
+/* Native borderless Win32 resize hit strips around full-bleed WebView2 window */
+.window-resize-handle {
+  position: fixed;
+  z-index: 9999;
+  app-region: no-drag;
+  -webkit-app-region: no-drag;
+  user-select: none;
+  touch-action: none;
+  background: transparent;
+}
+
+/* Container-aware high-DPI / narrow-window toolbar responsiveness */
+.ide-toolstrip-container {
+  container-type: inline-size;
+}
+
+@container (max-width: 1020px) {
+  .ide-tool-label-hideable {
+    display: none;
+  }
+}
+
+@container (max-width: 880px) {
+  .ide-tool-out-field {
+    width: 24%;
+    min-width: 100px;
+  }
+}
+
 /* Single-line overflow preserving filename extension */
 .filename {
   display: flex;

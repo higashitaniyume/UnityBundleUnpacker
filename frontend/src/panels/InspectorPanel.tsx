@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
+  AudioLines,
   Check,
   Copy,
   ExternalLink,
@@ -11,7 +12,7 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { bridge, previewUrl, type BundleFileEntry } from '@/lib/bridge';
-import { formatBytes } from '@/lib/utils';
+import { formatBytes, isWwiseAudioExt, joinWindowsPath } from '@/lib/utils';
 import { useUnpackerStore } from '@/store/useUnpackerStore';
 
 export function InspectorPanel() {
@@ -21,10 +22,12 @@ export function InspectorPanel() {
     summary,
     selectedBundleId,
     selectedFile,
+    browserFiles,
     inspectorTarget,
     browserDir,
     unpacking,
     scanning,
+    decodingAudio,
     env,
     outputDir,
     selectBundle,
@@ -32,7 +35,10 @@ export function InspectorPanel() {
     renameSelectedFile,
     openInputSource,
     runUnpack,
+    decodeAudioFiles,
   } = useUnpackerStore();
+
+  const isBusy = scanning || unpacking || decodingAudio;
 
   const [draftName, setDraftName] = useState('');
   const [renaming, setRenaming] = useState(false);
@@ -81,6 +87,23 @@ export function InspectorPanel() {
   // 1. Output Asset File Inspector (Live Preview + Editable Rename + Metadata)
   if (inspectorTarget === 'file' && selectedFile) {
     const dirtyName = draftName.trim().length > 0 && draftName.trim() !== selectedFile.name;
+    const isWwise = isWwiseAudioExt(selectedFile.extension);
+    const parentFolder = selectedFile.relativePath.includes('/')
+      ? selectedFile.relativePath.slice(0, selectedFile.relativePath.lastIndexOf('/'))
+      : '';
+    const siblingWwisePaths = isWwise
+      ? browserFiles
+          .filter((f) => {
+            if (!isWwiseAudioExt(f.extension)) return false;
+            const folder = f.relativePath.includes('/')
+              ? f.relativePath.slice(0, f.relativePath.lastIndexOf('/'))
+              : '';
+            return folder === parentFolder;
+          })
+          .map((f) => f.relativePath)
+      : [];
+    const canDecodeWwise = !isBusy && Boolean(env?.vgmstreamReady) && Boolean(browserDir);
+
     return (
       <div className="h-full scroller bg-card text-foreground text-[12px]">
         <div className="flex items-center justify-between border-b border-border bg-secondary px-2.5 py-1.5">
@@ -138,7 +161,55 @@ export function InspectorPanel() {
               {textSnippet ?? 'Loading preview...'}
             </pre>
           )}
-          {selectedFile.previewKind === 'binary' && (
+          {selectedFile.previewKind === 'binary' && isWwise && (
+            <div className="flex flex-col gap-2 rounded-xs border border-violet-500/35 bg-violet-500/8 p-2.5">
+              <div className="flex items-center gap-2">
+                <AudioLines className="h-4 w-4 shrink-0 text-violet-400" aria-hidden="true" />
+                <div className="min-w-0 flex-1">
+                  <div className="text-[11.5px] font-medium text-foreground">
+                    {selectedFile.extension.toLowerCase() === '.bnk'
+                      ? 'Wwise SoundBank (.bnk)'
+                      : selectedFile.extension.toLowerCase() === '.pck'
+                        ? 'Wwise File Package (.pck)'
+                        : 'Wwise Audio Stream (.wem)'}
+                  </div>
+                  <div className="ide-mono text-[10.5px] text-muted-foreground">
+                    {formatBytes(selectedFile.sizeBytes)} · 支持 HIRC 事件名还原与 WAV 转码
+                  </div>
+                </div>
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <button
+                  type="button"
+                  disabled={!canDecodeWwise}
+                  onClick={() => decodeAudioFiles([selectedFile.relativePath], { label: selectedFile.name })}
+                  className="inline-flex h-7 items-center justify-center gap-1.5 rounded-xs bg-primary px-2.5 text-[11.5px] font-medium text-primary-foreground hover:opacity-90 disabled:opacity-40 cursor-pointer"
+                >
+                  <AudioLines className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>一键解码为 WAV</span>
+                </button>
+                {siblingWwisePaths.length > 1 && (
+                  <button
+                    type="button"
+                    disabled={!canDecodeWwise}
+                    onClick={() =>
+                      decodeAudioFiles(siblingWwisePaths, {
+                        label: `${parentFolder || '当前目录'} (${siblingWwisePaths.length} 个音频)`,
+                      })
+                    }
+                    className="inline-flex h-6.5 items-center justify-center gap-1.5 rounded-xs border border-border bg-secondary px-2 text-[11px] text-foreground hover:bg-accent disabled:opacity-40 cursor-pointer"
+                  >
+                    <Music className="h-3 w-3 text-violet-400" aria-hidden="true" />
+                    <span>解码同目录全部 ({siblingWwisePaths.length} 个)</span>
+                  </button>
+                )}
+              </div>
+              {!env?.vgmstreamReady && (
+                <div className="text-[10.5px] text-amber-400">未检测到内置 vgmstream-cli.exe，无法转码。</div>
+              )}
+            </div>
+          )}
+          {selectedFile.previewKind === 'binary' && !isWwise && (
             <div className="flex h-20 items-center justify-center rounded-xs border border-border bg-secondary/30 ide-mono text-[11px] text-muted-foreground">
               Binary ({selectedFile.extension || 'raw'} · {formatBytes(selectedFile.sizeBytes)})
             </div>
@@ -185,7 +256,7 @@ export function InspectorPanel() {
               type="button"
               onClick={() =>
                 bridge.call('shell.openPath', {
-                  path: `${browserDir}\\${selectedFile.relativePath.replace(/\//g, '\\')}`,
+                  path: joinWindowsPath(browserDir, selectedFile.relativePath),
                   select: true,
                 })
               }
@@ -208,7 +279,7 @@ export function InspectorPanel() {
           <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Bundle 属性检查器</span>
           <button
             type="button"
-            disabled={unpacking || scanning || !outputDir.trim() || !env?.readyToUnpack}
+            disabled={isBusy || !outputDir.trim() || !env?.readyToUnpack}
             onClick={() => runUnpack([bundle.id])}
             className="inline-flex h-5.5 items-center gap-1 rounded-xs bg-primary px-2 text-[11px] font-medium text-primary-foreground hover:opacity-90 disabled:opacity-40 cursor-pointer"
           >

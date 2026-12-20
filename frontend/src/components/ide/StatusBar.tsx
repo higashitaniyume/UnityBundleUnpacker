@@ -7,23 +7,38 @@ interface StatusBarProps {
 }
 
 export function StatusBar({ onOpenRuntimePanel, onOpenProblemsPanel }: StatusBarProps) {
-  const { env, scanResult, progress, summary, scanning, unpacking, settings, patchSettings } = useUnpackerStore();
-  const isBusy = scanning || unpacking;
+  const {
+    env,
+    scanResult,
+    progress,
+    summary,
+    scanning,
+    unpacking,
+    decodingAudio,
+    progressBannerExpanded,
+    setProgressBannerExpanded,
+    settings,
+    patchSettings,
+  } = useUnpackerStore();
+  const isBusy = scanning || unpacking || decodingAudio;
   const isDeterminate = progress !== null && progress.total > 0;
 
   const exportedTotal = summary
     ? Object.values(summary.exportedCounts ?? {}).reduce((a, b) => a + b, 0)
     : 0;
 
+  const currentHint = progress?.currentItem ? ` · ${progress.currentItem}` : '';
   const statusText = scanning
-    ? (progress?.message ?? 'Scanning...')
-    : unpacking
-      ? `${progress?.phase ?? 'unpack'}: ${progress?.completed ?? 0}/${progress?.total ?? 0} (${progress?.exportedFiles ?? 0} files)`
-      : summary
-        ? summary.cancelled
-          ? `Stopped (${summary.elapsedSeconds ?? 0}s · ${exportedTotal} exported)`
-          : `Done in ${summary.elapsedSeconds ?? 0}s · ${exportedTotal} exported`
-        : 'Ready';
+    ? `${progress?.message ?? 'Scanning...'}${currentHint}`
+    : decodingAudio
+      ? `${progress?.message ?? 'Decoding Wwise audio...'}${currentHint}`
+      : unpacking
+        ? `${progress?.phase ?? 'unpack'}: ${progress?.completed ?? 0}/${progress?.total ?? 0} (${progress?.exportedFiles ?? 0} files)${currentHint}`
+        : summary
+          ? summary.cancelled
+            ? `Stopped (${summary.elapsedSeconds ?? 0}s · ${exportedTotal} exported)`
+            : `Done in ${summary.elapsedSeconds ?? 0}s · ${exportedTotal} exported`
+          : 'Ready';
 
   function cycleTheme() {
     const next = settings.theme === 'auto' ? 'dark' : settings.theme === 'dark' ? 'light' : 'auto';
@@ -39,12 +54,23 @@ export function StatusBar({ onOpenRuntimePanel, onOpenProblemsPanel }: StatusBar
       }}
     >
       <div className="flex items-center gap-3 min-w-0">
-        <span role="status" aria-live="polite" className="truncate font-medium">
-          {statusText}
-        </span>
+        {isBusy ? (
+          <button
+            type="button"
+            onClick={() => setProgressBannerExpanded(!progressBannerExpanded)}
+            title="点击展开/收起顶部详细进度面板"
+            className="truncate font-medium text-left hover:underline cursor-pointer"
+          >
+            <span role="status" aria-live="polite">{statusText}</span>
+          </button>
+        ) : (
+          <span role="status" aria-live="polite" className="truncate font-medium">
+            {statusText}
+          </span>
+        )}
         {isBusy && (
           <progress
-            className="ide-progress"
+            className="ide-progress hidden sm:block shrink-0"
             aria-label="后台任务进度"
             max={isDeterminate ? progress.total : undefined}
             value={isDeterminate ? progress.completed : undefined}
@@ -54,17 +80,17 @@ export function StatusBar({ onOpenRuntimePanel, onOpenProblemsPanel }: StatusBar
           <button
             type="button"
             onClick={onOpenProblemsPanel}
-            className="px-1.5 py-0.5 rounded-xs bg-red-700/80 hover:bg-red-700 text-white cursor-pointer"
+            className="px-1.5 py-0.5 rounded-xs bg-red-700/80 hover:bg-red-700 text-white cursor-pointer shrink-0"
           >
             ⊗ {summary.errorCount} Errors
           </button>
         )}
       </div>
 
-      <div className="flex items-center gap-3 shrink-0 ide-mono text-[11px]">
-        <span>Bundles: {scanResult?.totalBundles ?? 0}</span>
-        <span>Chained: {scanResult?.chainedBundleCount ?? 0}</span>
-        <span>Workers: {settings.maxWorkers}</span>
+      <div className="flex items-center gap-2.5 shrink-0 ide-mono text-[11px]">
+        <span className="hidden md:inline">Bundles: {scanResult?.totalBundles ?? 0}</span>
+        <span className="hidden lg:inline">Chained: {scanResult?.chainedBundleCount ?? 0}</span>
+        <span className="hidden xl:inline">Workers: {settings.maxWorkers}</span>
 
         <button
           type="button"

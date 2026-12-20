@@ -54,11 +54,6 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
             ct.ThrowIfCancellationRequested();
 
             var env = await _envManager.InspectAsync(options.CustomPythonPath, options.UseSystemPythonDirectly, ct).ConfigureAwait(false);
-            if (!env.ReadyToUnpack || env.ActivePythonPath is null || env.WorkerScriptPath is null)
-            {
-                throw new InvalidOperationException(env.StatusMessage);
-            }
-
             Directory.CreateDirectory(options.OutputDir);
 
             string effectiveInput = options.InputPath;
@@ -126,9 +121,13 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
 
             var jobs = new List<WorkerJobRequest>(orderedBundles.Count);
             int chainedResolved = 0;
+            var jobSizeById = new Dictionary<int, long>(orderedBundles.Count);
+            long totalBundleBytes = 0;
             for (int i = 0; i < orderedBundles.Count; i++)
             {
                 var b = orderedBundles[i];
+                jobSizeById[i + 1] = b.FileSize;
+                totalBundleBytes += b.FileSize;
                 var depSpecs = new List<WorkerDepSpec>();
                 foreach (string depId in b.TransitiveDependencyIds)
                 {
@@ -156,6 +155,11 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
                 ));
             }
 
+            if (jobs.Count > 0 && (!env.ReadyToUnpack || env.ActivePythonPath is null || env.WorkerScriptPath is null))
+            {
+                throw new InvalidOperationException(env.StatusMessage);
+            }
+
             // Write decoded catalog_index.json
             var catalogIndex = scan.Bundles
                 .Where(b => b.CatalogEntries.Count > 0)
@@ -173,6 +177,7 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
             int completedBundles = 0;
             int runningExported = 0;
             int runningErrors = 0;
+            long processedBundleBytes = 0;
             var allExported = new Dictionary<string, int>(StringComparer.Ordinal);
             var allSkipped = new Dictionary<string, int>(StringComparer.Ordinal);
             var allObjectTypes = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -182,32 +187,92 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
             var partialResults = new System.Collections.Concurrent.ConcurrentBag<WorkerJobResult>();
             bool wasCancelled = false;
 
-            onProgress?.Invoke(new UnpackProgressEvent("unpack", 0, jobs.Count, 0, 0, sw.Elapsed.TotalSeconds, null, $"正在启动 {Math.Min(options.MaxWorkers, Math.Max(1, jobs.Count))} 个 Python Worker..."));
+            List<WorkerJobResult> workerResults = [];
+            if (jobs.Count > 0)
+            {
+                int workerCount = Math.Min(options.MaxWorkers, jobs.Count);
+                onProgress?.Invoke(new UnpackProgressEvent(
+                    Phase: "unpack",
+                    Completed: 0,
+                    Total: jobs.Count,
+                    ExportedFiles: 0,
+                    ErrorCount: 0,
+                    ElapsedSeconds: sw.Elapsed.TotalSeconds,
+                    CurrentItem: jobs[0].RelativePath,
+                    Message: $"正在启动 {workerCount} 个 Python Worker 进程...",
+                    ProcessedBytes: 0,
+                    TotalBytes: totalBundleBytes,
+                    ActiveWorkers: workerCount,
+                    ActiveItems: jobs.Take(workerCount).Select((j, idx) => $"[W{idx + 1}] {j.RelativePath}").ToList(),
+                    Detail: $"共 {jobs.Count} 个 Bundle，总计 {totalBundleBytes / (1024.0 * 1024.0):F1} MB"
+                ));
 
-            List<WorkerJobResult> workerResults;
-            try
-            {
-                await using var pool = new PythonWorkerPool(env.ActivePythonPath, env.WorkerScriptPath, options.MaxWorkers);
-                workerResults = await pool.RunAllAsync(
-                    jobs,
-                    res =>
-                    {
-                        partialResults.Add(res);
-                        int done = Interlocked.Increment(ref completedBundles);
-                        int exp = res.Exported.Values.Sum();
-                        int errs = res.Errors.Count;
-                        int totExp = Interlocked.Add(ref runningExported, exp);
-                        int totErr = Interlocked.Add(ref runningErrors, errs);
-                        onProgress?.Invoke(new UnpackProgressEvent("unpack", done, jobs.Count, totExp, totErr, sw.Elapsed.TotalSeconds, res.Bundle, $"正在解包 Bundle ({done}/{jobs.Count})"));
-                    },
-                    ct).ConfigureAwait(false);
+                try
+                {
+                    await using var pool = new PythonWorkerPool(env.ActivePythonPath!, env.WorkerScriptPath!, options.MaxWorkers);
+                    workerResults = await pool.RunAllAsync(
+                        jobs,
+                        res =>
+                        {
+                            partialResults.Add(res);
+                            int done = Interlocked.Increment(ref completedBundles);
+                            int exp = res.Exported.Values.Sum();
+                            int errs = res.Errors.Count;
+                            int totExp = Interlocked.Add(ref runningExported, exp);
+                            int totErr = Interlocked.Add(ref runningErrors, errs);
+                            long pb = Interlocked.Add(ref processedBundleBytes, jobSizeById.GetValueOrDefault(res.JobId));
+                            var active = pool.GetActiveItemsSnapshot();
+                            string breakdown = res.Exported.Count > 0
+                                ? string.Join(", ", res.Exported.OrderByDescending(kv => kv.Value).Take(3).Select(kv => $"{kv.Key}×{kv.Value}"))
+                                : "无可导出资产";
+                            onProgress?.Invoke(new UnpackProgressEvent(
+                                Phase: "unpack",
+                                Completed: done,
+                                Total: jobs.Count,
+                                ExportedFiles: totExp,
+                                ErrorCount: totErr,
+                                ElapsedSeconds: sw.Elapsed.TotalSeconds,
+                                CurrentItem: res.Bundle,
+                                Message: $"正在解包 Bundle ({done}/{jobs.Count})",
+                                ProcessedBytes: pb,
+                                TotalBytes: totalBundleBytes,
+                                ActiveWorkers: active.Count,
+                                ActiveItems: active,
+                                Detail: $"刚完成 {res.Bundle}: {breakdown}"
+                            ));
+                        },
+                        ct,
+                        onJobStarted: (_, job, active) =>
+                        {
+                            int done = Volatile.Read(ref completedBundles);
+                            int totExp = Volatile.Read(ref runningExported);
+                            int totErr = Volatile.Read(ref runningErrors);
+                            long pb = Volatile.Read(ref processedBundleBytes);
+                            string depInfo = job.Deps.Count > 0 ? $"（加载 {job.Deps.Count} 个链式依赖）" : "";
+                            onProgress?.Invoke(new UnpackProgressEvent(
+                                Phase: "unpack",
+                                Completed: done,
+                                Total: jobs.Count,
+                                ExportedFiles: totExp,
+                                ErrorCount: totErr,
+                                ElapsedSeconds: sw.Elapsed.TotalSeconds,
+                                CurrentItem: job.RelativePath,
+                                Message: $"正在解包 Bundle ({done}/{jobs.Count})",
+                                ProcessedBytes: pb,
+                                TotalBytes: totalBundleBytes,
+                                ActiveWorkers: active.Count,
+                                ActiveItems: active,
+                                Detail: $"开始处理: {job.RelativePath}{depInfo}"
+                            ));
+                        }).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    wasCancelled = true;
+                    workerResults = partialResults.OrderBy(r => r.JobId).ToList();
+                }
+                if (ct.IsCancellationRequested) wasCancelled = true;
             }
-            catch (OperationCanceledException)
-            {
-                wasCancelled = true;
-                workerResults = partialResults.OrderBy(r => r.JobId).ToList();
-            }
-            if (ct.IsCancellationRequested) wasCancelled = true;
 
             foreach (var r in workerResults)
             {
@@ -364,7 +429,10 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
 
         using var archive = ZipFile.OpenRead(localZip);
         int total = archive.Entries.Count;
+        long totalBytes = archive.Entries.Sum(e => e.Length);
+        long extractedBytes = 0;
         int done = 0;
+        long lastTick = 0;
         foreach (var entry in archive.Entries)
         {
             ct.ThrowIfCancellationRequested();
@@ -375,9 +443,28 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
             if (!dest.StartsWith(extractRoot, StringComparison.OrdinalIgnoreCase)) continue; // ZipSlip guard
             Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
             entry.ExtractToFile(dest, overwrite: true);
+            extractedBytes += entry.Length;
 
-            if (done % 100 == 0 || done == total)
-                onProgress?.Invoke(new UnpackProgressEvent("stage", done, total, 0, 0, sw.Elapsed.TotalSeconds, entry.Name, $"正在解压压缩包到本地 ({done}/{total})"));
+            long now = Environment.TickCount64;
+            if (done % 40 == 0 || done == total || now - lastTick >= 140)
+            {
+                lastTick = now;
+                onProgress?.Invoke(new UnpackProgressEvent(
+                    Phase: "stage",
+                    Completed: done,
+                    Total: total,
+                    ExportedFiles: 0,
+                    ErrorCount: 0,
+                    ElapsedSeconds: sw.Elapsed.TotalSeconds,
+                    CurrentItem: entry.FullName,
+                    Message: $"正在解压压缩包到本地 ({done}/{total})",
+                    ProcessedBytes: extractedBytes,
+                    TotalBytes: totalBytes,
+                    ActiveWorkers: 1,
+                    ActiveItems: [entry.FullName],
+                    Detail: $"解压条目: {entry.FullName}"
+                ));
+            }
         }
 
         if (isNetworkDrive && File.Exists(localZip))
@@ -414,7 +501,10 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
     {
         var files = Directory.EnumerateFiles(srcDir, "*", new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true }).ToList();
         int total = files.Count;
+        long totalBytes = files.Sum(f => { try { return new FileInfo(f).Length; } catch { return 0L; } });
+        long copiedBytes = 0;
         int done = 0;
+        long lastTick = 0;
 
         foreach (string f in files)
         {
@@ -426,10 +516,29 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
             await using (var d = new FileStream(dst, FileMode.Create, FileAccess.Write, FileShare.None, 256 * 1024, useAsync: true))
             {
                 await s.CopyToAsync(d, 256 * 1024, ct).ConfigureAwait(false);
+                copiedBytes += s.Length;
             }
             done++;
-            if (done % 50 == 0 || done == total)
-                onProgress?.Invoke(new UnpackProgressEvent("stage", done, total, 0, 0, sw.Elapsed.TotalSeconds, rel, $"正在顺序缓存到本地 ({done}/{total})"));
+            long now = Environment.TickCount64;
+            if (done % 25 == 0 || done == total || now - lastTick >= 140)
+            {
+                lastTick = now;
+                onProgress?.Invoke(new UnpackProgressEvent(
+                    Phase: "stage",
+                    Completed: done,
+                    Total: total,
+                    ExportedFiles: 0,
+                    ErrorCount: 0,
+                    ElapsedSeconds: sw.Elapsed.TotalSeconds,
+                    CurrentItem: rel,
+                    Message: $"正在顺序缓存到本地 ({done}/{total})",
+                    ProcessedBytes: copiedBytes,
+                    TotalBytes: totalBytes,
+                    ActiveWorkers: 1,
+                    ActiveItems: [rel],
+                    Detail: $"缓存文件: {rel}"
+                ));
+            }
         }
     }
 }

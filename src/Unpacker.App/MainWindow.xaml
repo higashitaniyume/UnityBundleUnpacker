@@ -5,8 +5,8 @@
         Title="Unity Bundle Unpacker"
         Width="1360"
         Height="860"
-        MinWidth="960"
-        MinHeight="640"
+        MinWidth="780"
+        MinHeight="520"
         AllowDrop="True"
         ResizeMode="CanResize"
         WindowStyle="SingleBorderWindow"
@@ -15,7 +15,7 @@
     <WindowChrome.WindowChrome>
         <WindowChrome CaptionHeight="0"
                       CornerRadius="0"
-                      GlassFrameThickness="1"
+                      GlassFrameThickness="0,0,0,1"
                       ResizeBorderThickness="6"
                       UseAeroCaptionButtons="False" />
     </WindowChrome.WindowChrome>

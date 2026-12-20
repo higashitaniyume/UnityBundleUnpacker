@@ -53,3 +53,15 @@ export function formatShortTime(iso: string): string {
   if (diffDay < 7) return `${diffDay} 天前`;
   return dt.toLocaleDateString();
 }
+
+export function isWwiseAudioExt(ext?: string | null): boolean {
+  if (!ext) return false;
+  const lower = ext.toLowerCase();
+  return lower === '.bnk' || lower === '.pck' || lower === '.wem';
+}
+
+export function joinWindowsPath(root: string, relativePath: string): string {
+  const base = root.replace(/[\\/]+$/, '');
+  const rel = relativePath.replace(/^[\\/]+/, '').replace(/\//g, '\\');
+  return rel ? `${base}\\${rel}` : base;
+}

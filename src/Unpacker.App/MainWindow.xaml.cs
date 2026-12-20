@@ -16,12 +16,60 @@ public partial class MainWindow : Window
     private const int SmCxSizeFrame = 32;
     private const int SmCySizeFrame = 33;
     private const int SmCxPaddedBorder = 92;
+    private const int WmNcLButtonDown = 0x00A1;
+    private const int HtCaption = 2;
+    private const uint MonitorDefaultToNearest = 2;
+
+    private static readonly Dictionary<string, int> ResizeHitTests = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["left"] = 10,
+        ["right"] = 11,
+        ["top"] = 12,
+        ["topLeft"] = 13,
+        ["topRight"] = 14,
+        ["bottom"] = 15,
+        ["bottomLeft"] = 16,
+        ["bottomRight"] = 17,
+    };
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeRect
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MonitorInfo
+    {
+        public int CbSize;
+        public NativeRect RcMonitor;
+        public NativeRect RcWork;
+        public uint DwFlags;
+    }
 
     [DllImport("dwmapi.dll", PreserveSig = true)]
     private static extern int DwmSetWindowAttribute(nint hwnd, int attr, ref int attrValue, int attrSize);
 
     [DllImport("user32.dll")]
     private static extern int GetSystemMetrics(int nIndex);
+
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetricsForDpi(int nIndex, uint dpi);
+
+    [DllImport("user32.dll")]
+    private static extern bool ReleaseCapture();
+
+    [DllImport("user32.dll")]
+    private static extern nint SendMessage(nint hWnd, int msg, nint wParam, nint lParam);
+
+    [DllImport("user32.dll")]
+    private static extern nint MonitorFromWindow(nint hwnd, uint dwFlags);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool GetMonitorInfo(nint hMonitor, ref MonitorInfo lpmi);
 
     private readonly VirtualHostResourceHandler _resourceHandler;
     private readonly WebViewRpcDispatcher _rpcDispatcher;
@@ -51,8 +99,92 @@ public partial class MainWindow : Window
         {
             int dark = 1;
             _ = DwmSetWindowAttribute(hwnd, DwmwaUseImmersiveDarkMode, ref dark, sizeof(int));
+            FitInitialWindowToMonitorWorkArea(hwnd);
         }
         ApplyMaximizedBoundsCompensation();
+    }
+
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
+        ApplyMaximizedBoundsCompensation();
+        string json = JsonSerializer.Serialize(new
+        {
+            type = "event",
+            @event = "windowDpi",
+            data = new { scaleX = newDpi.DpiScaleX, scaleY = newDpi.DpiScaleY, pixelsPerInch = newDpi.PixelsPerInchX }
+        });
+        PostJson(json);
+    }
+
+    public void BeginNativeResize(string edge)
+    {
+        if (WindowState != WindowState.Normal) return;
+        if (!ResizeHitTests.TryGetValue(edge, out int hitTest)) return;
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd == 0) return;
+        ReleaseCapture();
+        SendMessage(hwnd, WmNcLButtonDown, (nint)hitTest, 0);
+    }
+
+    public void BeginNativeDrag()
+    {
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd == 0) return;
+        ReleaseCapture();
+        SendMessage(hwnd, WmNcLButtonDown, (nint)HtCaption, 0);
+    }
+
+    private void FitInitialWindowToMonitorWorkArea(nint hwnd)
+    {
+        if (WindowState != WindowState.Normal) return;
+        var monitor = MonitorFromWindow(hwnd, MonitorDefaultToNearest);
+        if (monitor == 0) return;
+
+        var mi = new MonitorInfo { CbSize = Marshal.SizeOf<MonitorInfo>() };
+        if (!GetMonitorInfo(monitor, ref mi)) return;
+
+        var dpi = VisualTreeHelper.GetDpi(this);
+        double scaleX = Math.Max(1.0, dpi.DpiScaleX);
+        double scaleY = Math.Max(1.0, dpi.DpiScaleY);
+
+        double workLeft = mi.RcWork.Left / scaleX;
+        double workTop = mi.RcWork.Top / scaleY;
+        double workW = (mi.RcWork.Right - mi.RcWork.Left) / scaleX;
+        double workH = (mi.RcWork.Bottom - mi.RcWork.Top) / scaleY;
+
+        if (workW <= 0 || workH <= 0) return;
+
+        // Clamp MinWidth/MinHeight if screen work area is extremely tight (e.g. 200% DPI)
+        if (MinWidth > workW - 32) MinWidth = Math.Max(640, workW - 32);
+        if (MinHeight > workH - 32) MinHeight = Math.Max(420, workH - 32);
+
+        double maxW = Math.Max(MinWidth, Math.Floor(workW * 0.92));
+        double maxH = Math.Max(MinHeight, Math.Floor(workH * 0.92));
+
+        bool adjusted = false;
+        if (Width > maxW)
+        {
+            Width = maxW;
+            adjusted = true;
+        }
+        if (Height > maxH)
+        {
+            Height = maxH;
+            adjusted = true;
+        }
+
+        if (adjusted || Left < workLeft || Top < workTop || Left + Width > workLeft + workW || Top + Height > workTop + workH)
+        {
+            Left = workLeft + Math.Max(0, (workW - Width) / 2.0);
+            Top = workTop + Math.Max(0, (workH - Height) / 2.0);
+        }
+    }
+
+    private static int GetMetricForDpi(int index, uint dpi)
+    {
+        try { return GetSystemMetricsForDpi(index, dpi); }
+        catch (EntryPointNotFoundException) { return GetSystemMetrics(index); }
     }
 
     public void ApplyDwmTheme(bool isDark)
@@ -99,9 +231,12 @@ public partial class MainWindow : Window
         if (WindowState == WindowState.Maximized)
         {
             var dpi = VisualTreeHelper.GetDpi(this);
-            int pad = GetSystemMetrics(SmCxPaddedBorder);
-            double hx = (GetSystemMetrics(SmCxSizeFrame) + pad) / Math.Max(1.0, dpi.DpiScaleX);
-            double hy = (GetSystemMetrics(SmCySizeFrame) + pad) / Math.Max(1.0, dpi.DpiScaleY);
+            uint dpiX = (uint)Math.Max(96, Math.Round(dpi.PixelsPerInchX));
+            uint dpiY = (uint)Math.Max(96, Math.Round(dpi.PixelsPerInchY));
+            int padX = GetMetricForDpi(SmCxPaddedBorder, dpiX);
+            int padY = GetMetricForDpi(SmCxPaddedBorder, dpiY);
+            double hx = (GetMetricForDpi(SmCxSizeFrame, dpiX) + padX) / Math.Max(1.0, dpi.DpiScaleX);
+            double hy = (GetMetricForDpi(SmCySizeFrame, dpiY) + padY) / Math.Max(1.0, dpi.DpiScaleY);
             RootGrid.Margin = new Thickness(hx, hy, hx, hy);
         }
         else

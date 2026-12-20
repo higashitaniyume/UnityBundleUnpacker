@@ -256,12 +256,28 @@ public static partial class WwiseAudioDecoder
         }
 
         // 1. Parse all .bnk files & companion .events.json
-        foreach (string bnkFile in allBnkFiles.OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+        var orderedBanks = allBnkFiles.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
+        for (int bi = 0; bi < orderedBanks.Count; bi++)
         {
+            string bnkFile = orderedBanks[bi];
             ct.ThrowIfCancellationRequested();
             if (!File.Exists(bnkFile)) continue;
 
             string bname = Path.GetFileNameWithoutExtension(bnkFile);
+            string bfileName = Path.GetFileName(bnkFile);
+            onProgress?.Invoke(new UnpackProgressEvent(
+                Phase: "audio",
+                Completed: bi,
+                Total: orderedBanks.Count,
+                ExportedFiles: 0,
+                ErrorCount: 0,
+                ElapsedSeconds: sw.Elapsed.TotalSeconds,
+                CurrentItem: bfileName,
+                Message: $"正在解析 Wwise SoundBank ({bi + 1}/{orderedBanks.Count}): {bfileName}",
+                ActiveWorkers: 1,
+                ActiveItems: [bfileName],
+                Detail: "读取 BKHD / DIDX / DATA / HIRC 索引与事件表"
+            ));
             var parsed = ParseBnk(bname, await File.ReadAllBytesAsync(bnkFile, ct).ConfigureAwait(false));
             foreach (var (oid, obj) in parsed.HircObjects) allHirc[oid] = obj;
             foreach (var (wid, wemBytes) in parsed.Media)
@@ -375,20 +391,52 @@ public static partial class WwiseAudioDecoder
                 jobs.Add((group, wid, wemPath, wavPath, events));
             }
 
+            int maxDop = Math.Clamp(maxConcurrency, 1, 8);
+            var activeDecoding = new ConcurrentDictionary<int, string>();
+            int failedCount = 0;
+            int okCount = 0;
+
             await Parallel.ForEachAsync(
                 jobs,
                 new ParallelOptions
                 {
-                    MaxDegreeOfParallelism = Math.Clamp(maxConcurrency, 1, 8),
+                    MaxDegreeOfParallelism = maxDop,
                     CancellationToken = ct
                 },
                 async (job, token) =>
                 {
                     Directory.CreateDirectory(Path.GetDirectoryName(job.WavPath)!);
-                    var entry = await DecodeSingleWemAsync(vgmstreamCliPath, job.Group, job.WemId, job.WemPath, job.WavPath, outputRoot, job.Events, ignoreLoops, token).ConfigureAwait(false);
-                    results.Add(entry);
-                    int c = Interlocked.Increment(ref done);
-                    onProgress?.Invoke(new UnpackProgressEvent("audio", c, total, c, entry.Success ? 0 : 1, sw.Elapsed.TotalSeconds, Path.GetFileName(job.WavPath), $"解码 Wwise 音频 ({c}/{total})"));
+                    string label = $"{job.Group}/{Path.GetFileName(job.WavPath)}";
+                    int tid = Environment.CurrentManagedThreadId;
+                    activeDecoding[tid] = label;
+                    try
+                    {
+                        var entry = await DecodeSingleWemAsync(vgmstreamCliPath, job.Group, job.WemId, job.WemPath, job.WavPath, outputRoot, job.Events, ignoreLoops, token).ConfigureAwait(false);
+                        results.Add(entry);
+                        int c = Interlocked.Increment(ref done);
+                        int ok = entry.Success ? Interlocked.Increment(ref okCount) : Volatile.Read(ref okCount);
+                        int err = entry.Success ? Volatile.Read(ref failedCount) : Interlocked.Increment(ref failedCount);
+                        var activeList = activeDecoding.Values.Take(6).ToList();
+                        onProgress?.Invoke(new UnpackProgressEvent(
+                            Phase: "audio",
+                            Completed: c,
+                            Total: total,
+                            ExportedFiles: ok,
+                            ErrorCount: err,
+                            ElapsedSeconds: sw.Elapsed.TotalSeconds,
+                            CurrentItem: label,
+                            Message: $"正在解码 Wwise 音频 ({c}/{total})",
+                            ActiveWorkers: Math.Max(1, activeDecoding.Count),
+                            ActiveItems: activeList,
+                            Detail: entry.Success
+                                ? $"已解码: {Path.GetFileName(job.WavPath)} ({entry.Encoding ?? "WAV"} · {entry.Duration ?? "-"})"
+                                : $"解码失败: {Path.GetFileName(job.WavPath)} ({entry.Error})"
+                        ));
+                    }
+                    finally
+                    {
+                        activeDecoding.TryRemove(tid, out _);
+                    }
                 }).ConfigureAwait(false);
         }
         finally

@@ -19,8 +19,10 @@ import { createDockHeaderActions, type DockSide } from '@/components/ide/DockHea
 import { DropOverlay } from '@/components/ide/DropOverlay';
 import { IdeTitleBar, type IdeLayoutPreset, type PanelMenuSpec } from '@/components/ide/TitleBar';
 import { StatusBar } from '@/components/ide/StatusBar';
+import { TaskProgressBanner } from '@/components/ide/TaskProgressBanner';
 import { ToolStrip } from '@/components/ide/ToolStrip';
 import { WelcomeView } from '@/components/ide/WelcomeView';
+import { WindowResizeHandles } from '@/components/ide/WindowResizeHandles';
 import { bridge } from '@/lib/bridge';
 import { AssetViewportPanel } from '@/panels/AssetViewportPanel';
 import { BundleExplorerPanel } from '@/panels/BundleExplorerPanel';
@@ -161,6 +163,13 @@ function dockFloatingGroupBack(api: DockviewApi, group: IDockviewHeaderActionsPr
 function applyIdeLayoutPreset(api: DockviewApi, preset: IdeLayoutPreset = 'standard') {
   api.clear();
 
+  // Adapt initial side/bottom panel sizes to current logical viewport (smooth at 100%, 150%, 200% DPI)
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1360;
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 860;
+  const leftWidth = Math.round(Math.min(265, Math.max(195, vw * 0.21)));
+  const rightWidth = Math.round(Math.min(330, Math.max(245, vw * 0.26)));
+  const bottomHeight = Math.round(Math.min(175, Math.max(125, vh * 0.22)));
+
   const gridPanel = api.addPanel({
     id: 'grid',
     component: 'grid',
@@ -181,7 +190,7 @@ function applyIdeLayoutPreset(api: DockviewApi, preset: IdeLayoutPreset = 'stand
     component: 'explorer',
     title: '资源树',
     position: { referencePanel: gridPanel, direction: 'left' },
-    initialWidth: 265,
+    initialWidth: leftWidth,
   });
   api.addPanel({
     id: 'outputs',
@@ -196,7 +205,7 @@ function applyIdeLayoutPreset(api: DockviewApi, preset: IdeLayoutPreset = 'stand
     component: 'inspector',
     title: '属性预览',
     position: { referencePanel: rightAnchor, direction: 'right' },
-    initialWidth: 330,
+    initialWidth: rightWidth,
   });
   api.addPanel({
     id: 'config',
@@ -216,7 +225,7 @@ function applyIdeLayoutPreset(api: DockviewApi, preset: IdeLayoutPreset = 'stand
     component: 'console',
     title: '输出日志',
     position: { referencePanel: gridPanel, direction: 'below' },
-    initialHeight: 175,
+    initialHeight: bottomHeight,
   });
   api.addPanel({
     id: 'problems',
@@ -624,6 +633,7 @@ export function App() {
         ) : (
           <>
             <ToolStrip onResetLayout={() => applyPreset('standard')} />
+            <TaskProgressBanner onOpenProblemsPanel={() => openPanelFromStatusBar('problems')} />
 
             {/* Dockview Workbench framed by Auto-Hide Edge Rails */}
             <div className="flex flex-1 min-h-0 overflow-hidden">
@@ -682,6 +692,7 @@ export function App() {
         />
       </div>
 
+      <WindowResizeHandles />
       <DropOverlay visible={isDraggingFiles && viewMode === 'workbench'} />
 
       <Toaster richColors position="bottom-right" theme={effectiveDark ? 'dark' : 'light'} />

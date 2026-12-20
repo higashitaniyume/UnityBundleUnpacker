@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
+  AudioLines,
   Box,
+  CheckSquare,
   ChevronDown,
   ChevronRight,
   ChevronsDownUp,
   ChevronsUpDown,
+  Copy,
   Folder,
   FolderOpen,
   FolderTree,
@@ -14,15 +17,27 @@ import {
   Lock,
   Music,
   PackageSearch,
+  Play,
+  Square,
 } from 'lucide-react';
-import type { BundleFileEntry, LooseAudioEntry } from '@/lib/bridge';
+import { toast } from 'sonner';
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuLabel,
+  ContextMenuSeparator,
+  ContextMenuTrigger,
+} from '@/components/ui/context-menu';
+import { bridge, type BundleFileEntry, type LooseAudioEntry } from '@/lib/bridge';
 import {
   buildFileTree,
   collectAllFolderPaths,
   collectTopFolderPaths,
   flattenVisibleTree,
+  folderContainsPath,
 } from '@/lib/fileTree';
-import { formatBytes } from '@/lib/utils';
+import { formatBytes, splitPathLeaf } from '@/lib/utils';
 import { useUnpackerStore } from '@/store/useUnpackerStore';
 
 type SourceTreeItem =
@@ -32,11 +47,28 @@ type SourceTreeItem =
 export function BundleExplorerPanel() {
   const {
     scanResult,
+    outputDir,
     selectedBundleFolder,
     selectedBundleId,
+    checkedBundleIds,
+    scanning,
+    unpacking,
+    decodingAudio,
+    env,
     selectBundleFolder,
     selectBundle,
+    toggleCheckedBundle,
+    setCheckedBundles,
+    runUnpack,
+    decodeAudioFiles,
   } = useUnpackerStore();
+
+  const isBusy = scanning || unpacking || decodingAudio;
+  const checkedSet = useMemo(() => new Set(checkedBundleIds), [checkedBundleIds]);
+
+  function copyVal(label: string, val: string) {
+    navigator.clipboard?.writeText(val).then(() => toast.success(`已复制${label}`));
+  }
 
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<'all' | 'chain' | 'obf' | 'miss'>('all');
@@ -217,126 +249,297 @@ export function BundleExplorerPanel() {
 
               if (row.kind === 'folder') {
                 const isSelectedFolder = selectedBundleFolder === row.path;
+                const isAudioVirtual = row.path === 'Wwise 音频' || row.path.startsWith('Wwise 音频/');
+                const folderBundleIds = !isAudioVirtual
+                  ? (scanResult?.bundles ?? [])
+                      .filter((b) => folderContainsPath(row.path, b.relativePath))
+                      .map((b) => b.id)
+                  : [];
+                const folderAudioFiles = isAudioVirtual
+                  ? (scanResult?.looseAudioFiles ?? []).filter((a) => {
+                      const vpath = `Wwise 音频/${a.relativePath}`;
+                      return row.path === 'Wwise 音频' || folderContainsPath(row.path, vpath);
+                    })
+                  : [];
+
                 return (
-                  <div
-                    key={`d:${row.path}`}
-                    role="treeitem"
-                    aria-expanded={row.expanded}
-                    aria-selected={isSelectedFolder}
-                    style={{
-                      position: 'absolute',
-                      top: 0,
-                      left: 0,
-                      width: '100%',
-                      height: vr.size,
-                      transform: `translateY(${vr.start}px)`,
-                      paddingLeft: indentPx,
-                    }}
-                    className={`flex items-center gap-1 pr-2 text-[11.5px] select-none ${
-                      isSelectedFolder ? 'bg-primary/25 text-foreground' : 'hover:bg-accent text-foreground/90'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => toggleFolder(row.path)}
-                      aria-label={row.expanded ? `折叠 ${row.name}` : `展开 ${row.name}`}
-                      className="inline-flex h-5 w-4 shrink-0 items-center justify-center text-muted-foreground hover:text-foreground cursor-pointer"
-                    >
-                      {row.expanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (row.path !== 'Wwise 音频') selectBundleFolder(row.path);
-                      }}
-                      onDoubleClick={() => toggleFolder(row.path)}
-                      className="flex flex-1 min-w-0 items-center gap-1.5 text-left cursor-pointer"
-                      title={row.path}
-                    >
-                      {row.expanded ? (
-                        <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-500" aria-hidden="true" />
-                      ) : (
-                        <Folder className="h-3.5 w-3.5 shrink-0 text-amber-500/85" aria-hidden="true" />
+                  <ContextMenu key={`d:${row.path}`}>
+                    <ContextMenuTrigger asChild>
+                      <div
+                        role="treeitem"
+                        aria-expanded={row.expanded}
+                        aria-selected={isSelectedFolder}
+                        style={{
+                          position: 'absolute',
+                          top: 0,
+                          left: 0,
+                          width: '100%',
+                          height: vr.size,
+                          transform: `translateY(${vr.start}px)`,
+                          paddingLeft: indentPx,
+                        }}
+                        className={`flex items-center gap-1 pr-2 text-[11.5px] select-none ${
+                          isSelectedFolder ? 'bg-primary/25 text-foreground' : 'hover:bg-accent text-foreground/90'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => toggleFolder(row.path)}
+                          aria-label={row.expanded ? `折叠 ${row.name}` : `展开 ${row.name}`}
+                          className="inline-flex h-5 w-4 shrink-0 items-center justify-center text-muted-foreground hover:text-foreground cursor-pointer"
+                        >
+                          {row.expanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!isAudioVirtual) selectBundleFolder(row.path);
+                          }}
+                          onDoubleClick={() => toggleFolder(row.path)}
+                          className="flex flex-1 min-w-0 items-center gap-1.5 text-left cursor-pointer"
+                          title={row.path}
+                        >
+                          {row.expanded ? (
+                            <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-500" aria-hidden="true" />
+                          ) : (
+                            <Folder className="h-3.5 w-3.5 shrink-0 text-amber-500/85" aria-hidden="true" />
+                          )}
+                          <span className="truncate flex-1 font-medium">{row.name}</span>
+                          <span className="ide-mono text-[10px] text-muted-foreground shrink-0 tabular-nums">
+                            {row.fileCount}
+                          </span>
+                        </button>
+                      </div>
+                    </ContextMenuTrigger>
+                    <ContextMenuContent>
+                      <ContextMenuLabel>{row.path}</ContextMenuLabel>
+                      <ContextMenuSeparator />
+                      {folderBundleIds.length > 0 && (
+                        <>
+                          <ContextMenuItem
+                            disabled={isBusy || !outputDir.trim() || !env?.readyToUnpack}
+                            onSelect={() => runUnpack(folderBundleIds)}
+                          >
+                            <Play className="h-3.5 w-3.5 text-sky-400" />
+                            <span>一键解包此目录全部 Bundle ({folderBundleIds.length})</span>
+                          </ContextMenuItem>
+                          <ContextMenuItem
+                            onSelect={() => setCheckedBundles(Array.from(new Set([...checkedBundleIds, ...folderBundleIds])))}
+                          >
+                            <CheckSquare className="h-3.5 w-3.5" />
+                            <span>勾选此目录全部 Bundle</span>
+                          </ContextMenuItem>
+                          <ContextMenuItem
+                            onSelect={() => {
+                              const setIds = new Set(folderBundleIds);
+                              setCheckedBundles(checkedBundleIds.filter((id) => !setIds.has(id)));
+                            }}
+                          >
+                            <Square className="h-3.5 w-3.5" />
+                            <span>取消勾选此目录</span>
+                          </ContextMenuItem>
+                          <ContextMenuSeparator />
+                          <ContextMenuItem onSelect={() => selectBundleFolder(row.path)}>
+                            <Folder className="h-3.5 w-3.5 text-amber-500" />
+                            <span>在数据列表中筛选此目录</span>
+                          </ContextMenuItem>
+                        </>
                       )}
-                      <span className="truncate flex-1 font-medium">{row.name}</span>
-                      <span className="ide-mono text-[10px] text-muted-foreground shrink-0 tabular-nums">
-                        {row.fileCount}
-                      </span>
-                    </button>
-                  </div>
+                      {folderAudioFiles.length > 0 && !scanResult?.isZipInput && (
+                        <>
+                          <ContextMenuItem
+                            disabled={isBusy || !outputDir.trim() || !env?.vgmstreamReady}
+                            onSelect={() => {
+                              if (!scanResult) return;
+                              decodeAudioFiles(
+                                folderAudioFiles.map((a) => a.relativePath),
+                                {
+                                  sourceDir: scanResult.inputPath,
+                                  outputDir: outputDir.trim(),
+                                  label: `${row.name} (${folderAudioFiles.length} 个音频)`,
+                                }
+                              );
+                            }}
+                          >
+                            <AudioLines className="h-3.5 w-3.5 text-violet-400" />
+                            <span>一键解码本目录 Wwise 音频 ({folderAudioFiles.length}) → WAV</span>
+                          </ContextMenuItem>
+                          <ContextMenuSeparator />
+                        </>
+                      )}
+                      <ContextMenuItem onSelect={() => toggleFolder(row.path)}>
+                        <FolderOpen className="h-3.5 w-3.5" />
+                        <span>{row.expanded ? '折叠此目录' : '展开此目录'}</span>
+                      </ContextMenuItem>
+                      <ContextMenuItem onSelect={() => copyVal('目录路径', row.path)}>
+                        <Copy className="h-3.5 w-3.5" />
+                        <span>复制目录路径</span>
+                      </ContextMenuItem>
+                    </ContextMenuContent>
+                  </ContextMenu>
                 );
               }
 
               // File leaf node
               if (row.item.kind === 'audio') {
                 const a = row.item.audio;
+                const canDecodeLoose =
+                  !isBusy && Boolean(outputDir.trim()) && Boolean(env?.vgmstreamReady) && !scanResult?.isZipInput;
                 return (
-                  <div
-                    key={`a:${a.relativePath}`}
-                    role="treeitem"
-                    aria-selected={false}
-                    style={{
-                      position: 'absolute',
-                      top: 0,
-                      left: 0,
-                      width: '100%',
-                      height: vr.size,
-                      transform: `translateY(${vr.start}px)`,
-                      paddingLeft: indentPx + (treeMode ? 16 : 0),
-                    }}
-                    className="flex items-center gap-1.5 pr-2 text-[11.5px] text-foreground/85 hover:bg-accent"
-                  >
-                    <Music className="h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden="true" />
-                    <span className="truncate flex-1 ide-mono" title={a.relativePath}>
-                      {a.fileName}
-                    </span>
-                    <span className="ide-mono text-[10px] text-muted-foreground shrink-0 tabular-nums">
-                      {formatBytes(a.fileSize)}
-                    </span>
-                  </div>
+                  <ContextMenu key={`a:${a.relativePath}`}>
+                    <ContextMenuTrigger asChild>
+                      <div
+                        role="treeitem"
+                        aria-selected={false}
+                        style={{
+                          position: 'absolute',
+                          top: 0,
+                          left: 0,
+                          width: '100%',
+                          height: vr.size,
+                          transform: `translateY(${vr.start}px)`,
+                          paddingLeft: indentPx + (treeMode ? 16 : 0),
+                        }}
+                        className="flex items-center gap-1.5 pr-2 text-[11.5px] text-foreground/85 hover:bg-accent cursor-default"
+                      >
+                        <Music className="h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden="true" />
+                        <span className="truncate flex-1 ide-mono" title={a.relativePath}>
+                          {a.fileName}
+                        </span>
+                        <span className="ide-mono text-[10px] text-muted-foreground shrink-0 tabular-nums">
+                          {formatBytes(a.fileSize)}
+                        </span>
+                      </div>
+                    </ContextMenuTrigger>
+                    <ContextMenuContent>
+                      <ContextMenuLabel>{a.fileName}</ContextMenuLabel>
+                      <ContextMenuSeparator />
+                      <ContextMenuItem
+                        disabled={!canDecodeLoose}
+                        onSelect={() => {
+                          const { parent, leaf } = splitPathLeaf(a.sourcePath);
+                          decodeAudioFiles([leaf], {
+                            sourceDir: parent,
+                            outputDir: outputDir.trim(),
+                            label: a.fileName,
+                          });
+                        }}
+                      >
+                        <AudioLines className="h-3.5 w-3.5 text-violet-400" />
+                        <span>一键解码为 WAV</span>
+                      </ContextMenuItem>
+                      {!scanResult?.isZipInput && (
+                        <ContextMenuItem onSelect={() => bridge.call('shell.openPath', { path: a.sourcePath, select: true })}>
+                          <FolderOpen className="h-3.5 w-3.5 text-amber-500" />
+                          <span>在资源管理器中定位</span>
+                        </ContextMenuItem>
+                      )}
+                      <ContextMenuSeparator />
+                      <ContextMenuItem onSelect={() => copyVal('文件名', a.fileName)}>
+                        <Copy className="h-3.5 w-3.5" />
+                        <span>复制文件名</span>
+                      </ContextMenuItem>
+                      <ContextMenuItem onSelect={() => copyVal('完整路径', a.sourcePath)}>
+                        <Copy className="h-3.5 w-3.5" />
+                        <span>复制完整路径</span>
+                      </ContextMenuItem>
+                    </ContextMenuContent>
+                  </ContextMenu>
                 );
               }
 
               const b = row.item.bundle;
               const active = b.id === selectedBundleId;
+              const isChecked = checkedSet.has(b.id);
               return (
-                <button
-                  key={`b:${b.id}`}
-                  type="button"
-                  role="treeitem"
-                  aria-selected={active}
-                  onClick={() => selectBundle(b.id)}
-                  style={{
-                    position: 'absolute',
-                    top: 0,
-                    left: 0,
-                    width: '100%',
-                    height: vr.size,
-                    transform: `translateY(${vr.start}px)`,
-                    paddingLeft: indentPx + (treeMode ? 16 : 0),
-                  }}
-                  className={`flex items-center gap-1.5 pr-2 text-left text-[11.5px] cursor-pointer ${
-                    active ? 'bg-primary/25 text-foreground' : 'hover:bg-accent text-foreground/90'
-                  }`}
-                >
-                  <Box className="h-3.5 w-3.5 shrink-0 text-sky-400" aria-hidden="true" />
-                  <span className="truncate flex-1 ide-mono" title={b.relativePath}>
-                    {b.fileName}
-                  </span>
-                  {b.headerOffset > 0 && (
-                    <span title={`+${b.headerOffset}B 混淆前缀`} className="inline-flex shrink-0">
-                      <Lock className="h-3 w-3 text-amber-400" aria-hidden="true" />
-                    </span>
-                  )}
-                  {b.transitiveDependencyIds.length > 0 && (
-                    <span title={`→ ${b.transitiveDependencyIds.length} 链式依赖`} className="inline-flex shrink-0">
-                      <Link2 className="h-3 w-3 text-sky-400" aria-hidden="true" />
-                    </span>
-                  )}
-                  <span className="ide-mono text-[10px] text-muted-foreground shrink-0 tabular-nums">
-                    {formatBytes(b.fileSize)}
-                  </span>
-                </button>
+                <ContextMenu key={`b:${b.id}`}>
+                  <ContextMenuTrigger asChild>
+                    <button
+                      type="button"
+                      role="treeitem"
+                      aria-selected={active}
+                      onClick={() => selectBundle(b.id)}
+                      onContextMenu={() => selectBundle(b.id)}
+                      style={{
+                        position: 'absolute',
+                        top: 0,
+                        left: 0,
+                        width: '100%',
+                        height: vr.size,
+                        transform: `translateY(${vr.start}px)`,
+                        paddingLeft: indentPx + (treeMode ? 16 : 0),
+                      }}
+                      className={`flex items-center gap-1.5 pr-2 text-left text-[11.5px] cursor-pointer ${
+                        active ? 'bg-primary/25 text-foreground' : 'hover:bg-accent text-foreground/90'
+                      }`}
+                    >
+                      <Box className="h-3.5 w-3.5 shrink-0 text-sky-400" aria-hidden="true" />
+                      <span className="truncate flex-1 ide-mono" title={b.relativePath}>
+                        {b.fileName}
+                      </span>
+                      {b.headerOffset > 0 && (
+                        <span title={`+${b.headerOffset}B 混淆前缀`} className="inline-flex shrink-0">
+                          <Lock className="h-3 w-3 text-amber-400" aria-hidden="true" />
+                        </span>
+                      )}
+                      {b.transitiveDependencyIds.length > 0 && (
+                        <span title={`→ ${b.transitiveDependencyIds.length} 链式依赖`} className="inline-flex shrink-0">
+                          <Link2 className="h-3 w-3 text-sky-400" aria-hidden="true" />
+                        </span>
+                      )}
+                      <span className="ide-mono text-[10px] text-muted-foreground shrink-0 tabular-nums">
+                        {formatBytes(b.fileSize)}
+                      </span>
+                    </button>
+                  </ContextMenuTrigger>
+                  <ContextMenuContent>
+                    <ContextMenuLabel>{b.fileName}</ContextMenuLabel>
+                    <ContextMenuSeparator />
+                    <ContextMenuItem
+                      disabled={isBusy || !outputDir.trim() || !env?.readyToUnpack}
+                      onSelect={() => runUnpack([b.id])}
+                    >
+                      <Play className="h-3.5 w-3.5 text-sky-400" />
+                      <span>立即单包解包</span>
+                    </ContextMenuItem>
+                    {checkedBundleIds.length > 0 && (
+                      <ContextMenuItem
+                        disabled={isBusy || !outputDir.trim() || !env?.readyToUnpack}
+                        onSelect={() => runUnpack(checkedBundleIds)}
+                      >
+                        <Play className="h-3.5 w-3.5 text-emerald-400" />
+                        <span>解包已勾选 Bundle ({checkedBundleIds.length})</span>
+                      </ContextMenuItem>
+                    )}
+                    <ContextMenuItem onSelect={() => toggleCheckedBundle(b.id)}>
+                      {isChecked ? <Square className="h-3.5 w-3.5" /> : <CheckSquare className="h-3.5 w-3.5" />}
+                      <span>{isChecked ? '取消勾选此包' : '勾选加入批量解包'}</span>
+                    </ContextMenuItem>
+                    <ContextMenuSeparator />
+                    {!b.fromZip && (
+                      <ContextMenuItem onSelect={() => bridge.call('shell.openPath', { path: b.sourcePath, select: true })}>
+                        <FolderOpen className="h-3.5 w-3.5 text-amber-500" />
+                        <span>在资源管理器中定位</span>
+                      </ContextMenuItem>
+                    )}
+                    <ContextMenuItem onSelect={() => copyVal('相对路径', b.relativePath)}>
+                      <Copy className="h-3.5 w-3.5" />
+                      <span>复制相对路径</span>
+                    </ContextMenuItem>
+                    {!b.fromZip && (
+                      <ContextMenuItem onSelect={() => copyVal('完整路径', b.sourcePath)}>
+                        <Copy className="h-3.5 w-3.5" />
+                        <span>复制完整路径</span>
+                      </ContextMenuItem>
+                    )}
+                    {b.cabNames[0] && (
+                      <ContextMenuItem onSelect={() => copyVal('主 CAB 名称', b.cabNames[0])}>
+                        <Copy className="h-3.5 w-3.5" />
+                        <span>复制主 CAB 名称</span>
+                      </ContextMenuItem>
+                    )}
+                  </ContextMenuContent>
+                </ContextMenu>
               );
             })}
           </div>

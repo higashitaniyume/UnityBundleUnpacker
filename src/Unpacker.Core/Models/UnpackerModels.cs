@@ -105,7 +105,12 @@ public sealed record UnpackProgressEvent(
     int ErrorCount,
     double ElapsedSeconds,
     string? CurrentItem,
-    string? Message
+    string? Message,
+    long ProcessedBytes = 0,
+    long TotalBytes = 0,
+    int ActiveWorkers = 0,
+    List<string>? ActiveItems = null,
+    string? Detail = null
 );
 
 public sealed record AudioTrackManifestEntry(

@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
+  AudioLines,
   ChevronDown,
   ChevronRight,
   ChevronsDownUp,
   ChevronsUpDown,
+  Copy,
+  ExternalLink,
   File,
   FileCode,
   Film,
@@ -12,18 +15,30 @@ import {
   FolderOpen,
   FolderTree,
   Image as ImageIcon,
+  LayoutGrid,
   List,
+  Maximize2,
   Music,
   RefreshCw,
 } from 'lucide-react';
+import { toast } from 'sonner';
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuLabel,
+  ContextMenuSeparator,
+  ContextMenuTrigger,
+} from '@/components/ui/context-menu';
 import { bridge } from '@/lib/bridge';
 import {
   buildFileTree,
   collectAllFolderPaths,
   collectTopFolderPaths,
   flattenVisibleTree,
+  folderContainsPath,
 } from '@/lib/fileTree';
-import { formatBytes, splitFileName } from '@/lib/utils';
+import { formatBytes, isWwiseAudioExt, joinWindowsPath, splitFileName } from '@/lib/utils';
 import { useUnpackerStore } from '@/store/useUnpackerStore';
 
 export function OutputFilesPanel() {
@@ -35,13 +50,25 @@ export function OutputFilesPanel() {
     browserFiles,
     selectedOutputFolder,
     selectedFile,
+    scanning,
+    unpacking,
+    decodingAudio,
+    env,
     setBrowserDir,
     setBrowserCategory,
     setBrowserQuery,
     selectOutputFolder,
     selectFile,
     refreshBrowser,
+    decodeAudioFiles,
   } = useUnpackerStore();
+
+  const isBusy = scanning || unpacking || decodingAudio;
+  const canDecodeWwise = !isBusy && Boolean(env?.vgmstreamReady) && Boolean(browserDir);
+
+  function copyVal(label: string, val: string) {
+    navigator.clipboard?.writeText(val).then(() => toast.success(`已复制${label}`));
+  }
 
   const [treeMode, setTreeMode] = useState(true);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
@@ -93,7 +120,10 @@ export function OutputFilesPanel() {
     });
   }
 
-  function iconFor(kind: string) {
+  function iconFor(kind: string, ext: string) {
+    if (isWwiseAudioExt(ext)) {
+      return <AudioLines className="h-3.5 w-3.5 shrink-0 text-violet-400" aria-hidden="true" />;
+    }
     switch (kind) {
       case 'image':
         return <ImageIcon className="h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden="true" />;
@@ -214,86 +244,214 @@ export function OutputFilesPanel() {
 
               if (row.kind === 'folder') {
                 const activeFolder = selectedOutputFolder === row.path;
+                const folderWwise = browserFiles
+                  .filter((f) => isWwiseAudioExt(f.extension) && folderContainsPath(row.path, f.relativePath))
+                  .map((f) => f.relativePath);
+                const fullFolderPath = browserDir ? joinWindowsPath(browserDir, row.path) : row.path;
                 return (
-                  <div
-                    key={`od:${row.path}`}
-                    role="treeitem"
-                    aria-expanded={row.expanded}
-                    aria-selected={activeFolder}
-                    style={{
-                      position: 'absolute',
-                      top: 0,
-                      left: 0,
-                      width: '100%',
-                      height: vr.size,
-                      transform: `translateY(${vr.start}px)`,
-                      paddingLeft: indentPx,
-                    }}
-                    className={`flex items-center gap-1 pr-2 text-[11.5px] select-none ${
-                      activeFolder ? 'bg-primary/25 text-foreground' : 'hover:bg-accent text-foreground/90'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => toggleFolder(row.path)}
-                      aria-label={row.expanded ? `折叠 ${row.name}` : `展开 ${row.name}`}
-                      className="inline-flex h-5 w-4 shrink-0 items-center justify-center text-muted-foreground hover:text-foreground cursor-pointer"
-                    >
-                      {row.expanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => selectOutputFolder(row.path)}
-                      onDoubleClick={() => toggleFolder(row.path)}
-                      className="flex flex-1 min-w-0 items-center gap-1.5 text-left cursor-pointer"
-                      title={`点击在中间画布以缩略图浏览 ${row.path}`}
-                    >
-                      {row.expanded ? (
-                        <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-500" aria-hidden="true" />
-                      ) : (
-                        <Folder className="h-3.5 w-3.5 shrink-0 text-amber-500/85" aria-hidden="true" />
+                  <ContextMenu key={`od:${row.path}`}>
+                    <ContextMenuTrigger asChild>
+                      <div
+                        role="treeitem"
+                        aria-expanded={row.expanded}
+                        aria-selected={activeFolder}
+                        style={{
+                          position: 'absolute',
+                          top: 0,
+                          left: 0,
+                          width: '100%',
+                          height: vr.size,
+                          transform: `translateY(${vr.start}px)`,
+                          paddingLeft: indentPx,
+                        }}
+                        className={`flex items-center gap-1 pr-2 text-[11.5px] select-none ${
+                          activeFolder ? 'bg-primary/25 text-foreground' : 'hover:bg-accent text-foreground/90'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => toggleFolder(row.path)}
+                          aria-label={row.expanded ? `折叠 ${row.name}` : `展开 ${row.name}`}
+                          className="inline-flex h-5 w-4 shrink-0 items-center justify-center text-muted-foreground hover:text-foreground cursor-pointer"
+                        >
+                          {row.expanded ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => selectOutputFolder(row.path)}
+                          onDoubleClick={() => toggleFolder(row.path)}
+                          className="flex flex-1 min-w-0 items-center gap-1.5 text-left cursor-pointer"
+                          title={`点击在中间画布以缩略图浏览 ${row.path}`}
+                        >
+                          {row.expanded ? (
+                            <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-500" aria-hidden="true" />
+                          ) : (
+                            <Folder className="h-3.5 w-3.5 shrink-0 text-amber-500/85" aria-hidden="true" />
+                          )}
+                          <span className="truncate flex-1 font-medium">{row.name}</span>
+                          <span className="ide-mono text-[10px] text-muted-foreground shrink-0 tabular-nums">
+                            {row.fileCount}
+                          </span>
+                        </button>
+                      </div>
+                    </ContextMenuTrigger>
+                    <ContextMenuContent>
+                      <ContextMenuLabel>{row.path}</ContextMenuLabel>
+                      <ContextMenuSeparator />
+                      {folderWwise.length > 0 && (
+                        <>
+                          <ContextMenuItem
+                            disabled={!canDecodeWwise}
+                            onSelect={() =>
+                              decodeAudioFiles(folderWwise, {
+                                label: `${row.name} (${folderWwise.length} 个 Wwise 音频)`,
+                              })
+                            }
+                          >
+                            <AudioLines className="h-3.5 w-3.5 text-violet-400" />
+                            <span>一键解码本目录 Wwise 音频 ({folderWwise.length}) → WAV</span>
+                          </ContextMenuItem>
+                          <ContextMenuSeparator />
+                        </>
                       )}
-                      <span className="truncate flex-1 font-medium">{row.name}</span>
-                      <span className="ide-mono text-[10px] text-muted-foreground shrink-0 tabular-nums">
-                        {row.fileCount}
-                      </span>
-                    </button>
-                  </div>
+                      <ContextMenuItem onSelect={() => selectOutputFolder(row.path)}>
+                        <LayoutGrid className="h-3.5 w-3.5" />
+                        <span>在中间画布以缩略图浏览</span>
+                      </ContextMenuItem>
+                      <ContextMenuItem onSelect={() => toggleFolder(row.path)}>
+                        <Folder className="h-3.5 w-3.5 text-amber-500" />
+                        <span>{row.expanded ? '折叠此目录' : '展开此目录'}</span>
+                      </ContextMenuItem>
+                      {browserDir && (
+                        <ContextMenuItem onSelect={() => bridge.call('shell.openPath', { path: fullFolderPath, select: false })}>
+                          <FolderOpen className="h-3.5 w-3.5 text-amber-500" />
+                          <span>在资源管理器中打开目录</span>
+                        </ContextMenuItem>
+                      )}
+                      <ContextMenuSeparator />
+                      <ContextMenuItem onSelect={() => copyVal('相对目录路径', row.path)}>
+                        <Copy className="h-3.5 w-3.5" />
+                        <span>复制相对路径</span>
+                      </ContextMenuItem>
+                      {browserDir && (
+                        <ContextMenuItem onSelect={() => copyVal('完整目录路径', fullFolderPath)}>
+                          <Copy className="h-3.5 w-3.5" />
+                          <span>复制完整路径</span>
+                        </ContextMenuItem>
+                      )}
+                    </ContextMenuContent>
+                  </ContextMenu>
                 );
               }
 
               const f = row.item;
               const [stem, ext] = splitFileName(f.name);
               const active = selectedFile?.relativePath === f.relativePath;
+              const isWwise = isWwiseAudioExt(f.extension);
+              const fullFilePath = browserDir ? joinWindowsPath(browserDir, f.relativePath) : f.relativePath;
+              const parentDir = f.relativePath.includes('/') ? f.relativePath.slice(0, f.relativePath.lastIndexOf('/')) : '';
+              const siblingWwise = isWwise
+                ? browserFiles
+                    .filter((x) => {
+                      if (!isWwiseAudioExt(x.extension)) return false;
+                      const p = x.relativePath.includes('/') ? x.relativePath.slice(0, x.relativePath.lastIndexOf('/')) : '';
+                      return p === parentDir;
+                    })
+                    .map((x) => x.relativePath)
+                : [];
               return (
-                <button
-                  key={`of:${f.relativePath}`}
-                  type="button"
-                  role="treeitem"
-                  aria-selected={active}
-                  onClick={() => selectFile(f, true)}
-                  style={{
-                    position: 'absolute',
-                    top: 0,
-                    left: 0,
-                    width: '100%',
-                    height: vr.size,
-                    transform: `translateY(${vr.start}px)`,
-                    paddingLeft: indentPx + (treeMode ? 16 : 0),
-                  }}
-                  className={`flex items-center gap-1.5 pr-2 text-left text-[11.5px] cursor-pointer min-w-0 ${
-                    active ? 'bg-primary/25 text-foreground' : 'hover:bg-accent text-foreground/90'
-                  }`}
-                >
-                  {iconFor(f.previewKind)}
-                  <span className="filename flex-1 ide-mono" title={f.relativePath}>
-                    <span>{stem}</span>
-                    {ext}
-                  </span>
-                  <span className="ide-mono text-[10px] text-muted-foreground shrink-0 tabular-nums">
-                    {formatBytes(f.sizeBytes)}
-                  </span>
-                </button>
+                <ContextMenu key={`of:${f.relativePath}`}>
+                  <ContextMenuTrigger asChild>
+                    <button
+                      type="button"
+                      role="treeitem"
+                      aria-selected={active}
+                      onClick={() => selectFile(f, true)}
+                      onContextMenu={() => selectFile(f, false)}
+                      style={{
+                        position: 'absolute',
+                        top: 0,
+                        left: 0,
+                        width: '100%',
+                        height: vr.size,
+                        transform: `translateY(${vr.start}px)`,
+                        paddingLeft: indentPx + (treeMode ? 16 : 0),
+                      }}
+                      className={`flex items-center gap-1.5 pr-2 text-left text-[11.5px] cursor-pointer min-w-0 ${
+                        active ? 'bg-primary/25 text-foreground' : 'hover:bg-accent text-foreground/90'
+                      }`}
+                    >
+                      {iconFor(f.previewKind, f.extension)}
+                      <span className="filename flex-1 ide-mono" title={f.relativePath}>
+                        <span>{stem}</span>
+                        {ext}
+                      </span>
+                      <span className="ide-mono text-[10px] text-muted-foreground shrink-0 tabular-nums">
+                        {formatBytes(f.sizeBytes)}
+                      </span>
+                    </button>
+                  </ContextMenuTrigger>
+                  <ContextMenuContent>
+                    <ContextMenuLabel>{f.name}</ContextMenuLabel>
+                    <ContextMenuSeparator />
+                    {isWwise && (
+                      <>
+                        <ContextMenuItem
+                          disabled={!canDecodeWwise}
+                          onSelect={() => decodeAudioFiles([f.relativePath], { label: f.name })}
+                        >
+                          <AudioLines className="h-3.5 w-3.5 text-violet-400" />
+                          <span>一键解码为 WAV</span>
+                        </ContextMenuItem>
+                        {siblingWwise.length > 1 && (
+                          <ContextMenuItem
+                            disabled={!canDecodeWwise}
+                            onSelect={() =>
+                              decodeAudioFiles(siblingWwise, {
+                                label: `${parentDir || '当前目录'} (${siblingWwise.length} 个音频)`,
+                              })
+                            }
+                          >
+                            <Music className="h-3.5 w-3.5 text-amber-400" />
+                            <span>解码同目录全部 Wwise 音频 ({siblingWwise.length})</span>
+                          </ContextMenuItem>
+                        )}
+                        <ContextMenuSeparator />
+                      </>
+                    )}
+                    <ContextMenuItem onSelect={() => selectFile(f, true)}>
+                      <Maximize2 className="h-3.5 w-3.5" />
+                      <span>在中间画布打开预览</span>
+                    </ContextMenuItem>
+                    {browserDir && (
+                      <>
+                        <ContextMenuItem onSelect={() => bridge.call('shell.openPath', { path: fullFilePath, select: true })}>
+                          <FolderOpen className="h-3.5 w-3.5 text-amber-500" />
+                          <span>在资源管理器中定位</span>
+                        </ContextMenuItem>
+                        <ContextMenuItem onSelect={() => bridge.call('shell.openPath', { path: fullFilePath, select: false })}>
+                          <ExternalLink className="h-3.5 w-3.5" />
+                          <span>用系统默认程序打开</span>
+                        </ContextMenuItem>
+                      </>
+                    )}
+                    <ContextMenuSeparator />
+                    <ContextMenuItem onSelect={() => copyVal('文件名', f.name)}>
+                      <Copy className="h-3.5 w-3.5" />
+                      <span>复制文件名</span>
+                    </ContextMenuItem>
+                    <ContextMenuItem onSelect={() => copyVal('相对路径', f.relativePath)}>
+                      <Copy className="h-3.5 w-3.5" />
+                      <span>复制相对路径</span>
+                    </ContextMenuItem>
+                    {browserDir && (
+                      <ContextMenuItem onSelect={() => copyVal('完整路径', fullFilePath)}>
+                        <Copy className="h-3.5 w-3.5" />
+                        <span>复制完整路径</span>
+                      </ContextMenuItem>
+                    )}
+                  </ContextMenuContent>
+                </ContextMenu>
               );
             })}
           </div>

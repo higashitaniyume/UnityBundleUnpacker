@@ -289,4 +289,32 @@ public class CoreEngineTests
         Assert.NotNull(summary.Errors);
         Assert.NotNull(summary.AudioTracks);
     }
+
+    [Fact]
+    public void BundleScanner_ReportsLiveProgressWhileScanningDirectory()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"ubu_scanprog_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        try
+        {
+            byte[] header = Encoding.ASCII.GetBytes("UnityFS\0\0\0\0\x085.x.x\02022.3.62f3\0padding_data");
+            File.WriteAllBytes(Path.Combine(root, "a.bundle"), header);
+            File.WriteAllBytes(Path.Combine(root, "b.bnk"), Encoding.ASCII.GetBytes("BKHD\x08\0\0\0\x91\0\0\0\x01\0\0\0EXTRA"));
+
+            var visited = new List<string>();
+            var report = BundleScanner.Scan(root, onFileVisited: (rel, count, _, _) =>
+            {
+                Assert.True(count >= 1);
+                visited.Add(rel);
+            });
+
+            Assert.Single(report.Bundles);
+            Assert.Single(report.LooseAudioFiles);
+            Assert.NotEmpty(visited);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
 }

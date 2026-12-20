@@ -3,6 +3,7 @@ import { toast } from 'sonner';
 import {
   bridge,
   type AppSettings,
+  type AudioDecodeResult,
   type DecryptPluginInfo,
   type EnvStatus,
   type LaunchContext,
@@ -137,6 +138,8 @@ interface UnpackerState {
   scanning: boolean;
   scanResult: ScanResult | null;
   unpacking: boolean;
+  decodingAudio: boolean;
+  progressBannerExpanded: boolean;
   progress: UnpackProgressEvent | null;
   summary: UnpackSummary | null;
 
@@ -146,6 +149,7 @@ interface UnpackerState {
   appendLog: (level: ConsoleLogEntry['level'], source: string, message: string) => void;
   clearLogs: () => void;
   setAutoScanOnSelect: (enabled: boolean) => void;
+  setProgressBannerExpanded: (expanded: boolean) => void;
   enterWorkbench: (focusPanel?: string) => void;
   clearPendingFocusPanel: () => void;
   showWelcome: () => void;
@@ -186,6 +190,10 @@ interface UnpackerState {
   setupVenv: () => Promise<void>;
   runScan: () => Promise<void>;
   runUnpack: (onlyBundleIds?: string[] | null) => Promise<void>;
+  decodeAudioFiles: (
+    relativePaths: string[],
+    opts?: { sourceDir?: string; outputDir?: string; label?: string }
+  ) => Promise<void>;
   cancelUnpack: () => Promise<void>;
 }
 
@@ -228,6 +236,8 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
   scanning: false,
   scanResult: null,
   unpacking: false,
+  decodingAudio: false,
+  progressBannerExpanded: true,
   progress: null,
   summary: null,
 
@@ -244,6 +254,8 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
   clearLogs: () => set({ consoleLogs: [] }),
 
   setAutoScanOnSelect: (enabled) => set({ autoScanOnSelect: enabled }),
+
+  setProgressBannerExpanded: (expanded) => set({ progressBannerExpanded: expanded }),
 
   enterWorkbench: (focusPanel) =>
     set({
@@ -504,7 +516,7 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
       eventsBound = true;
       bridge.on('progress', (d) => {
         const ev = d as UnpackProgressEvent;
-        if (get().unpacking || get().scanning) {
+        if (get().unpacking || get().scanning || get().decodingAudio) {
           set({ progress: ev });
         }
         if (ev.phase === 'done' || ev.phase === 'cancelled' || ev.completed === 0) {
@@ -715,7 +727,7 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
       get().appendLog('err', 'Scanner', msg);
       toast.error(msg);
     } finally {
-      set({ scanning: false });
+      set({ scanning: false, progress: null });
     }
   },
 
@@ -790,7 +802,98 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
       get().appendLog('err', 'Unpack', msg);
       toast.error(msg);
     } finally {
-      set({ unpacking: false });
+      set({ unpacking: false, progress: null });
+    }
+  },
+
+  decodeAudioFiles: async (relativePaths, opts = {}) => {
+    const valid = relativePaths.map((p) => p.trim()).filter(Boolean);
+    if (valid.length === 0 || !bridge.isHosted) return;
+    const { browserDir, outputDir, settings, scanning, unpacking, decodingAudio } = get();
+    if (scanning || unpacking || decodingAudio) {
+      toast.warning('当前已有任务正在执行，请等待完成或先停止。');
+      return;
+    }
+
+    const targetOut = (opts.outputDir ?? browserDir ?? outputDir).trim();
+    const targetSource = (opts.sourceDir ?? targetOut).trim();
+    if (!targetOut || !targetSource) {
+      toast.error('请先指定有效的输出目录');
+      return;
+    }
+
+    set({
+      decodingAudio: true,
+      progress: {
+        phase: 'audio',
+        completed: 0,
+        total: valid.length,
+        exportedFiles: 0,
+        errorCount: 0,
+        elapsedSeconds: 0,
+        currentItem: valid[0],
+        message: `正在准备解码 ${opts.label ?? `${valid.length} 个 Wwise 音频文件`}...`,
+        activeWorkers: 1,
+        activeItems: valid.slice(0, 6),
+      },
+    });
+    get().appendLog('info', 'Audio', `Decoding ${valid.length} Wwise file(s) -> ${targetOut}\\Audio\\Decoded`);
+
+    try {
+      const res = await bridge.call<AudioDecodeResult>('audio.decode', {
+        outputDir: targetOut,
+        sourceDir: targetSource,
+        relativePaths: valid,
+        ignoreLoops: settings.ignoreAudioLoops,
+      });
+
+      set({ browserDir: targetOut });
+      await get().refreshBrowser();
+
+      if (res.cancelled) {
+        get().appendLog('warn', 'Audio', `Audio decode cancelled after ${res.elapsedSeconds}s.`);
+        toast.info('已停止音频解码');
+        return;
+      }
+
+      if (res.decodedOk === 0 && res.failed === 0) {
+        get().appendLog('warn', 'Audio', 'No embedded WEM streams found in selected SoundBank(s).');
+        toast.warning('所选 BNK 中未检测到内嵌 WEM 音频流（可能是纯事件/Init 索引库）');
+        return;
+      }
+
+      get().appendLog(
+        res.failed === 0 ? 'ok' : 'warn',
+        'Audio',
+        `Decoded ${res.decodedOk} WAV track(s) (failed=${res.failed}) in ${res.elapsedSeconds}s -> ${res.outputFolder}`
+      );
+
+      if (res.failed === 0) {
+        toast.success(`音频转码完成：成功导出 ${res.decodedOk} 个 WAV（${res.elapsedSeconds}s）`);
+      } else {
+        toast.warning(`音频转码完成：成功 ${res.decodedOk} 个，失败 ${res.failed} 个`);
+      }
+
+      const firstOk = res.tracks.find((t) => t.success);
+      if (firstOk) {
+        const refreshed = get().browserFiles;
+        const matched = refreshed.find(
+          (f) => f.relativePath.toLowerCase() === firstOk.outputRelativePath.toLowerCase()
+        );
+        if (res.decodedOk === 1 && matched) {
+          get().selectFile(matched, true);
+        } else {
+          const idx = firstOk.outputRelativePath.lastIndexOf('/');
+          const decodedFolder = idx > 0 ? firstOk.outputRelativePath.slice(0, idx) : 'Audio/Decoded';
+          get().selectOutputFolder(decodedFolder);
+        }
+      }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      get().appendLog('err', 'Audio', msg);
+      toast.error(msg);
+    } finally {
+      set({ decodingAudio: false, progress: null });
     }
   },
 

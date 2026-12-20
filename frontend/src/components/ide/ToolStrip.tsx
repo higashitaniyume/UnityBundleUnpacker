@@ -14,8 +14,10 @@ export function ToolStrip({ onResetLayout }: ToolStripProps) {
   const {
     inputPath,
     outputDir,
+    scanResult,
     scanning,
     unpacking,
+    decodingAudio,
     env,
     autoScanOnSelect,
     setInputPath,
@@ -29,7 +31,11 @@ export function ToolStrip({ onResetLayout }: ToolStripProps) {
     showWelcome,
   } = useUnpackerStore();
 
-  const isBusy = scanning || unpacking;
+  const isBusy = scanning || unpacking || decodingAudio;
+  const isAudioOnlyInput =
+    (scanResult !== null && scanResult.totalBundles === 0 && scanResult.looseAudioCount > 0) ||
+    /\.(bnk|pck|wem)$/i.test(inputPath.trim());
+  const canRunUnpack = isAudioOnlyInput ? Boolean(env?.vgmstreamReady) : Boolean(env?.readyToUnpack);
 
   async function pickFolder() {
     await pickFolderAndOpen({ autoScan: autoScanOnSelect, enterWorkbench: true });
@@ -52,7 +58,7 @@ export function ToolStrip({ onResetLayout }: ToolStripProps) {
   }
 
   return (
-    <div className="flex h-8.5 items-center gap-1 border-b border-border bg-card px-2 shrink-0">
+    <div className="ide-toolstrip-container flex h-8.5 items-center gap-1 border-b border-border bg-card px-2 shrink-0 overflow-hidden">
       <Tooltip>
         <TooltipTrigger asChild>
           <button type="button" className={toolBtnCls} onClick={showWelcome} aria-label="返回欢迎页">
@@ -62,13 +68,13 @@ export function ToolStrip({ onResetLayout }: ToolStripProps) {
         <TooltipContent>返回欢迎界面</TooltipContent>
       </Tooltip>
 
-      <div className="h-4 w-px bg-border mx-0.5" />
+      <div className="h-4 w-px bg-border mx-0.5 shrink-0" />
 
       <Tooltip>
         <TooltipTrigger asChild>
-          <button type="button" className={toolBtnCls} onClick={pickFolder} disabled={isBusy}>
+          <button type="button" className={toolBtnCls} onClick={pickFolder} disabled={isBusy} aria-label="打开目录">
             <FolderOpen className="h-3.5 w-3.5 text-amber-500" />
-            <span>目录</span>
+            <span className="ide-tool-label-hideable">目录</span>
           </button>
         </TooltipTrigger>
         <TooltipContent>打开包含 Unity Bundle 的文件夹 (Ctrl+O)</TooltipContent>
@@ -76,9 +82,9 @@ export function ToolStrip({ onResetLayout }: ToolStripProps) {
 
       <Tooltip>
         <TooltipTrigger asChild>
-          <button type="button" className={toolBtnCls} onClick={pickSingleFile} disabled={isBusy}>
+          <button type="button" className={toolBtnCls} onClick={pickSingleFile} disabled={isBusy} aria-label="打开单文件">
             <FileBox className="h-3.5 w-3.5 text-sky-400" />
-            <span>单文件</span>
+            <span className="ide-tool-label-hideable">单文件</span>
           </button>
         </TooltipTrigger>
         <TooltipContent>打开单个 Bundle (__data / .bundle / .ab) 或 Wwise 音频 (Ctrl+Shift+O)</TooltipContent>
@@ -86,21 +92,21 @@ export function ToolStrip({ onResetLayout }: ToolStripProps) {
 
       <Tooltip>
         <TooltipTrigger asChild>
-          <button type="button" className={toolBtnCls} onClick={pickZip} disabled={isBusy}>
+          <button type="button" className={toolBtnCls} onClick={pickZip} disabled={isBusy} aria-label="打开 ZIP">
             <FileArchive className="h-3.5 w-3.5 text-violet-400" />
-            <span>ZIP</span>
+            <span className="ide-tool-label-hideable">ZIP</span>
           </button>
         </TooltipTrigger>
         <TooltipContent>打开包含 Unity Bundle 的 ZIP 压缩包</TooltipContent>
       </Tooltip>
 
-      <div className="h-4 w-px bg-border mx-0.5" />
+      <div className="h-4 w-px bg-border mx-0.5 shrink-0" />
 
       <div className="flex flex-1 min-w-0 items-center gap-1.5">
         <span className="text-[11px] text-muted-foreground shrink-0">源:</span>
         <input
           aria-label="源路径"
-          className="h-6 flex-1 min-w-0 rounded-xs border border-border bg-muted px-2 ide-mono text-foreground focus:outline-none focus:border-primary"
+          className="h-6 flex-1 min-w-[110px] rounded-xs border border-border bg-muted px-2 ide-mono text-foreground focus:outline-none focus:border-primary"
           value={inputPath}
           onChange={(e) => setInputPath(e.target.value)}
           placeholder="拖入文件夹、单个 Bundle 或 ZIP 路径..."
@@ -108,7 +114,7 @@ export function ToolStrip({ onResetLayout }: ToolStripProps) {
         <span className="text-[11px] text-muted-foreground shrink-0">输出:</span>
         <input
           aria-label="输出目录"
-          className="h-6 w-[32%] min-w-[140px] rounded-xs border border-border bg-muted px-2 ide-mono text-foreground focus:outline-none focus:border-primary"
+          className="ide-tool-out-field h-6 w-[30%] min-w-[110px] rounded-xs border border-border bg-muted px-2 ide-mono text-foreground focus:outline-none focus:border-primary"
           value={outputDir}
           onChange={(e) => setOutputDir(e.target.value)}
           placeholder="输出路径..."
@@ -123,22 +129,22 @@ export function ToolStrip({ onResetLayout }: ToolStripProps) {
         </Tooltip>
       </div>
 
-      <div className="h-4 w-px bg-border mx-0.5" />
+      <div className="h-4 w-px bg-border mx-0.5 shrink-0" />
 
       <button type="button" className={toolBtnCls} onClick={runScan} disabled={isBusy || !inputPath.trim()}>
         <Search className="h-3.5 w-3.5 text-sky-400" />
         <span>扫描</span>
       </button>
 
-      {!unpacking ? (
+      {!(unpacking || decodingAudio) ? (
         <button
           type="button"
           className="inline-flex h-6 items-center gap-1 rounded-xs bg-primary px-2.5 text-[12px] font-medium text-primary-foreground hover:opacity-90 disabled:opacity-40 disabled:pointer-events-none cursor-pointer shrink-0"
           onClick={() => runUnpack(null)}
-          disabled={isBusy || !inputPath.trim() || !outputDir.trim() || !env?.readyToUnpack}
+          disabled={isBusy || !inputPath.trim() || !outputDir.trim() || !canRunUnpack}
         >
           <Play className="h-3 w-3 fill-current" />
-          <span>解包</span>
+          <span>{isAudioOnlyInput ? '转码' : '解包'}</span>
         </button>
       ) : (
         <button

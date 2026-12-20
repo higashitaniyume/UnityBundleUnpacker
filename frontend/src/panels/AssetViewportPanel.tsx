@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
+  AudioLines,
   Copy,
   ExternalLink,
   File,
   FileCode,
   Film,
   Folder,
+  FolderOpen,
   Grid2x2,
   Image as ImageIcon,
   LayoutGrid,
@@ -17,9 +19,17 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuLabel,
+  ContextMenuSeparator,
+  ContextMenuTrigger,
+} from '@/components/ui/context-menu';
 import { bridge, previewUrl, type OutputFileItem } from '@/lib/bridge';
 import { folderContainsPath } from '@/lib/fileTree';
-import { formatBytes, splitFileName } from '@/lib/utils';
+import { formatBytes, isWwiseAudioExt, joinWindowsPath, splitFileName } from '@/lib/utils';
 import { useUnpackerStore } from '@/store/useUnpackerStore';
 
 export function AssetViewportPanel() {
@@ -29,10 +39,17 @@ export function AssetViewportPanel() {
     browserFiles,
     selectedOutputFolder,
     viewportMode,
+    scanning,
+    unpacking,
+    decodingAudio,
+    env,
     selectFile,
     selectOutputFolder,
     setViewportMode,
+    decodeAudioFiles,
   } = useUnpackerStore();
+
+  const isBusy = scanning || unpacking || decodingAudio;
 
   const [checker, setChecker] = useState(true);
   const [zoom, setZoom] = useState<'fit' | number>('fit');
@@ -73,6 +90,15 @@ export function AssetViewportPanel() {
     if (!selectedOutputFolder) return browserFiles;
     return browserFiles.filter((f) => folderContainsPath(selectedOutputFolder, f.relativePath));
   }, [browserFiles, selectedOutputFolder]);
+
+  const galleryWwisePaths = useMemo(
+    () => galleryFiles.filter((f) => isWwiseAudioExt(f.extension)).map((f) => f.relativePath),
+    [galleryFiles]
+  );
+
+  function copyTextVal(label: string, val: string) {
+    navigator.clipboard?.writeText(val).then(() => toast.success(`已复制${label}`));
+  }
 
   const rowCount = Math.ceil(galleryFiles.length / cols);
   const rowVirtualizer = useVirtualizer({
@@ -143,6 +169,24 @@ export function AssetViewportPanel() {
             </span>
           )}
         </div>
+
+        {/* Right controls for Gallery Mode */}
+        {viewportMode === 'gallery' && galleryWwisePaths.length > 0 && (
+          <button
+            type="button"
+            disabled={isBusy || !env?.vgmstreamReady || !browserDir}
+            onClick={() =>
+              decodeAudioFiles(galleryWwisePaths, {
+                label: `${selectedOutputFolder ?? '全部输出'} (${galleryWwisePaths.length} 个 Wwise 音频)`,
+              })
+            }
+            className="inline-flex h-5.5 items-center gap-1 rounded-xs bg-primary px-2 text-[11px] font-medium text-primary-foreground hover:opacity-90 disabled:opacity-40 cursor-pointer shrink-0"
+            title="将当前视图中所有 .bnk / .pck / .wem 一键解码为 WAV"
+          >
+            <AudioLines className="h-3 w-3" aria-hidden="true" />
+            <span>一键转码 WAV ({galleryWwisePaths.length})</span>
+          </button>
+        )}
 
         {/* Right controls for Single Asset Canvas */}
         {viewportMode === 'single' && selectedFile && (
@@ -267,8 +311,18 @@ export function AssetViewportPanel() {
                         key={item.relativePath}
                         item={item}
                         active={selectedFile?.relativePath === item.relativePath}
+                        browserDir={browserDir}
+                        canDecodeWwise={!isBusy && Boolean(env?.vgmstreamReady) && Boolean(browserDir)}
+                        folderWwisePaths={galleryWwisePaths}
                         onSelect={() => selectFile(item, false)}
                         onOpen={() => selectFile(item, true)}
+                        onDecodeSingle={() => decodeAudioFiles([item.relativePath], { label: item.name })}
+                        onDecodeFolder={() =>
+                          decodeAudioFiles(galleryWwisePaths, {
+                            label: `${selectedOutputFolder ?? '当前视图'} (${galleryWwisePaths.length} 个音频)`,
+                          })
+                        }
+                        onCopy={copyTextVal}
                       />
                     ))}
                   </div>
@@ -335,7 +389,28 @@ export function AssetViewportPanel() {
               {textData?.truncated ? '\n\n--- Truncated to 64 KB ---' : ''}
             </pre>
           )}
-          {selectedFile?.previewKind === 'binary' && (
+          {selectedFile?.previewKind === 'binary' && isWwiseAudioExt(selectedFile.extension) && (
+            <div className="flex flex-col items-center gap-3 w-full max-w-md rounded-xs border border-violet-500/35 bg-secondary/45 p-6 text-center">
+              <AudioLines className="h-10 w-10 text-violet-400" aria-hidden="true" />
+              <div className="ide-mono text-[12.5px] font-medium text-foreground break-all">{selectedFile.name}</div>
+              <div className="text-[11.5px] text-muted-foreground">
+                Wwise 音频容器 ({selectedFile.extension.toUpperCase()} · {formatBytes(selectedFile.sizeBytes)})，可解析内部 WEM 音轨并还原事件名导出为标准 WAV。
+              </div>
+              <button
+                type="button"
+                disabled={isBusy || !env?.vgmstreamReady || !browserDir}
+                onClick={() => decodeAudioFiles([selectedFile.relativePath], { label: selectedFile.name })}
+                className="inline-flex h-8 items-center gap-1.5 rounded-xs bg-primary px-4 text-[12px] font-medium text-primary-foreground hover:opacity-90 disabled:opacity-40 cursor-pointer"
+              >
+                <AudioLines className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>一键解码为 WAV</span>
+              </button>
+              {!env?.vgmstreamReady && (
+                <div className="text-[11px] text-amber-400">未检测到内置 vgmstream-cli.exe，无法转码。</div>
+              )}
+            </div>
+          )}
+          {selectedFile?.previewKind === 'binary' && !isWwiseAudioExt(selectedFile.extension) && (
             <div className="text-center text-muted-foreground ide-mono text-xs">
               Binary Asset ({selectedFile.extension || 'raw'} · {formatBytes(selectedFile.sizeBytes)})
             </div>
@@ -349,58 +424,131 @@ export function AssetViewportPanel() {
 function GalleryTile({
   item,
   active,
+  browserDir,
+  canDecodeWwise,
+  folderWwisePaths,
   onSelect,
   onOpen,
+  onDecodeSingle,
+  onDecodeFolder,
+  onCopy,
 }: {
   item: OutputFileItem;
   active: boolean;
+  browserDir: string;
+  canDecodeWwise: boolean;
+  folderWwisePaths: string[];
   onSelect: () => void;
   onOpen: () => void;
+  onDecodeSingle: () => void;
+  onDecodeFolder: () => void;
+  onCopy: (label: string, val: string) => void;
 }) {
   const [stem, ext] = splitFileName(item.name);
+  const isWwise = isWwiseAudioExt(item.extension);
+  const fullPath = browserDir ? joinWindowsPath(browserDir, item.relativePath) : item.relativePath;
+
   return (
-    <button
-      type="button"
-      onClick={onSelect}
-      onDoubleClick={onOpen}
-      title={`${item.relativePath} (${formatBytes(item.sizeBytes)})`}
-      className={`flex flex-col overflow-hidden rounded-xs border text-left cursor-pointer transition-colors ${
-        active
-          ? 'border-[var(--ide-focus)] bg-primary/18'
-          : 'border-border bg-secondary/40 hover:border-muted-foreground/60 hover:bg-accent/60'
-      }`}
-    >
-      <div
-        className={`flex flex-1 min-h-0 w-full items-center justify-center overflow-hidden p-1.5 ${
-          item.previewKind === 'image' ? 'checkerboard' : 'bg-background/60'
-        }`}
-      >
-        {item.previewKind === 'image' ? (
-          <img
-            src={previewUrl(item.relativePath)}
-            alt={item.name}
-            loading="lazy"
-            className="max-h-full max-w-full object-contain"
-          />
-        ) : item.previewKind === 'audio' ? (
-          <Music className="h-7 w-7 text-amber-400" aria-hidden="true" />
-        ) : item.previewKind === 'video' ? (
-          <Film className="h-7 w-7 text-violet-400" aria-hidden="true" />
-        ) : item.previewKind === 'text' ? (
-          <FileCode className="h-7 w-7 text-sky-400" aria-hidden="true" />
-        ) : (
-          <File className="h-7 w-7 text-muted-foreground" aria-hidden="true" />
+    <ContextMenu>
+      <ContextMenuTrigger asChild>
+        <button
+          type="button"
+          onClick={onSelect}
+          onDoubleClick={onOpen}
+          onContextMenu={() => onSelect()}
+          title={`${item.relativePath} (${formatBytes(item.sizeBytes)})`}
+          className={`flex flex-col overflow-hidden rounded-xs border text-left cursor-pointer transition-colors ${
+            active
+              ? 'border-[var(--ide-focus)] bg-primary/18'
+              : 'border-border bg-secondary/40 hover:border-muted-foreground/60 hover:bg-accent/60'
+          }`}
+        >
+          <div
+            className={`flex flex-1 min-h-0 w-full items-center justify-center overflow-hidden p-1.5 ${
+              item.previewKind === 'image' ? 'checkerboard' : 'bg-background/60'
+            }`}
+          >
+            {item.previewKind === 'image' ? (
+              <img
+                src={previewUrl(item.relativePath)}
+                alt={item.name}
+                loading="lazy"
+                className="max-h-full max-w-full object-contain"
+              />
+            ) : item.previewKind === 'audio' ? (
+              <Music className="h-7 w-7 text-amber-400" aria-hidden="true" />
+            ) : isWwise ? (
+              <AudioLines className="h-7 w-7 text-violet-400" aria-hidden="true" />
+            ) : item.previewKind === 'video' ? (
+              <Film className="h-7 w-7 text-violet-400" aria-hidden="true" />
+            ) : item.previewKind === 'text' ? (
+              <FileCode className="h-7 w-7 text-sky-400" aria-hidden="true" />
+            ) : (
+              <File className="h-7 w-7 text-muted-foreground" aria-hidden="true" />
+            )}
+          </div>
+          <div className="flex items-center justify-between gap-1 border-t border-border/70 bg-card px-1.5 py-1">
+            <span className="filename ide-mono text-[10.5px] text-foreground">
+              <span>{stem}</span>
+              {ext}
+            </span>
+            <span className="ide-mono text-[9.5px] text-muted-foreground shrink-0 tabular-nums">
+              {formatBytes(item.sizeBytes)}
+            </span>
+          </div>
+        </button>
+      </ContextMenuTrigger>
+
+      <ContextMenuContent>
+        <ContextMenuLabel>{item.name}</ContextMenuLabel>
+        <ContextMenuSeparator />
+        {isWwise && (
+          <>
+            <ContextMenuItem disabled={!canDecodeWwise} onSelect={onDecodeSingle}>
+              <AudioLines className="h-3.5 w-3.5 text-violet-400" />
+              <span>一键解码为 WAV</span>
+            </ContextMenuItem>
+            {folderWwisePaths.length > 1 && (
+              <ContextMenuItem disabled={!canDecodeWwise} onSelect={onDecodeFolder}>
+                <Music className="h-3.5 w-3.5 text-amber-400" />
+                <span>解码当前目录全部 Wwise 音频 ({folderWwisePaths.length})</span>
+              </ContextMenuItem>
+            )}
+            <ContextMenuSeparator />
+          </>
         )}
-      </div>
-      <div className="flex items-center justify-between gap-1 border-t border-border/70 bg-card px-1.5 py-1">
-        <span className="filename ide-mono text-[10.5px] text-foreground">
-          <span>{stem}</span>
-          {ext}
-        </span>
-        <span className="ide-mono text-[9.5px] text-muted-foreground shrink-0 tabular-nums">
-          {formatBytes(item.sizeBytes)}
-        </span>
-      </div>
-    </button>
+        <ContextMenuItem onSelect={onOpen}>
+          <Maximize2 className="h-3.5 w-3.5" />
+          <span>在画布中打开预览</span>
+        </ContextMenuItem>
+        {browserDir && (
+          <>
+            <ContextMenuItem onSelect={() => bridge.call('shell.openPath', { path: fullPath, select: true })}>
+              <FolderOpen className="h-3.5 w-3.5 text-amber-500" />
+              <span>在资源管理器中定位</span>
+            </ContextMenuItem>
+            <ContextMenuItem onSelect={() => bridge.call('shell.openPath', { path: fullPath, select: false })}>
+              <ExternalLink className="h-3.5 w-3.5" />
+              <span>用系统默认程序打开</span>
+            </ContextMenuItem>
+          </>
+        )}
+        <ContextMenuSeparator />
+        <ContextMenuItem onSelect={() => onCopy('文件名', item.name)}>
+          <Copy className="h-3.5 w-3.5" />
+          <span>复制文件名</span>
+        </ContextMenuItem>
+        <ContextMenuItem onSelect={() => onCopy('相对路径', item.relativePath)}>
+          <Copy className="h-3.5 w-3.5" />
+          <span>复制相对路径</span>
+        </ContextMenuItem>
+        {browserDir && (
+          <ContextMenuItem onSelect={() => onCopy('完整路径', fullPath)}>
+            <Copy className="h-3.5 w-3.5" />
+            <span>复制完整路径</span>
+          </ContextMenuItem>
+        )}
+      </ContextMenuContent>
+    </ContextMenu>
   );
 }

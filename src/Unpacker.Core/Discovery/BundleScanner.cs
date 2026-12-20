@@ -97,7 +97,10 @@ public static class BundleScanner
         return null;
     }
 
-    public static DiscoveryReport Scan(string inputPath, CancellationToken ct = default)
+    public static DiscoveryReport Scan(
+        string inputPath,
+        CancellationToken ct = default,
+        Action<string, int, int, int>? onFileVisited = null)
     {
         if (string.IsNullOrWhiteSpace(inputPath))
             throw new ArgumentException("Input path cannot be empty.", nameof(inputPath));
@@ -112,7 +115,7 @@ public static class BundleScanner
 
         if (File.Exists(fullPath) && fullPath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
         {
-            ScanZip(fullPath, bundles, looseAudio, zipCatalogs, warnings, ct);
+            ScanZip(fullPath, bundles, looseAudio, zipCatalogs, warnings, ct, onFileVisited);
             return new DiscoveryReport(fullPath, true, isNet, driveWarn, bundles, looseAudio, catalogPaths, zipCatalogs, warnings);
         }
 
@@ -120,6 +123,7 @@ public static class BundleScanner
         {
             // Single bundle or audio file selected directly — bypass extension skip list so disguised bundles still open
             string parent = Path.GetDirectoryName(fullPath) ?? fullPath;
+            onFileVisited?.Invoke(Path.GetFileName(fullPath), 1, 1, 0);
             InspectDiskFile(fullPath, parent, bundles, looseAudio, catalogPaths, warnings, singleFileMode: true);
             if (bundles.Count == 0 && looseAudio.Count == 0 && catalogPaths.Count == 0)
             {
@@ -138,10 +142,23 @@ public static class BundleScanner
             AttributesToSkip = FileAttributes.ReparsePoint
         };
 
+        int visited = 0;
+        long lastTick = 0;
         foreach (string file in Directory.EnumerateFiles(fullPath, "*", enumOpts))
         {
             ct.ThrowIfCancellationRequested();
             InspectDiskFile(file, fullPath, bundles, looseAudio, catalogPaths, warnings);
+            visited++;
+            if (onFileVisited is not null)
+            {
+                long now = Environment.TickCount64;
+                if (visited == 1 || visited % 64 == 0 || now - lastTick >= 140)
+                {
+                    lastTick = now;
+                    string rel = Path.GetRelativePath(fullPath, file).Replace('\\', '/');
+                    onFileVisited(rel, visited, 0, bundles.Count);
+                }
+            }
         }
 
         return new DiscoveryReport(fullPath, false, isNet, driveWarn, bundles, looseAudio, catalogPaths, zipCatalogs, warnings);
@@ -226,14 +243,28 @@ public static class BundleScanner
         List<LooseAudioEntry> looseAudio,
         List<(string, byte[])> zipCatalogs,
         List<string> warnings,
-        CancellationToken ct)
+        CancellationToken ct,
+        Action<string, int, int, int>? onFileVisited = null)
     {
         using var archive = ZipFile.OpenRead(zipPath);
         byte[] buf = new byte[MagicScanWindowBytes];
+        int totalEntries = archive.Entries.Count;
+        int visited = 0;
+        long lastTick = 0;
 
         foreach (var entry in archive.Entries)
         {
             ct.ThrowIfCancellationRequested();
+            visited++;
+            if (onFileVisited is not null)
+            {
+                long now = Environment.TickCount64;
+                if (visited == 1 || visited % 40 == 0 || visited == totalEntries || now - lastTick >= 140)
+                {
+                    lastTick = now;
+                    onFileVisited(entry.FullName.Replace('\\', '/'), visited, totalEntries, bundles.Count);
+                }
+            }
             if (entry.Length < 16 || entry.FullName.EndsWith('/')) continue;
 
             string name = Path.GetFileName(entry.FullName);
