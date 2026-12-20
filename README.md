@@ -11,13 +11,15 @@
 - **Wwise 与 Unity 原生音频解码**：
   - 自动提取 Bundle 内嵌 `WwiseSoundBankAsset` 及目录内散装 `.bnk` / `.pck`（AKPK）/ `.wem`；
   - 纯 C# 解析 `BKHD` / `DIDX` / `DATA` / `HIRC` 区块，结合 FNV-1 32 位哈希与 `.events.json` 还原音轨事件名；
-  - 通过 `vgmstream-cli` 批量转码 Wwise 编码（含 `0x8311` Platinum ADPCM、`0xFFFF` Wwise Vorbis、IMA、Opus、PCM 等）为标准 `.wav`；
+  - 通过 `vgmstream-cli` 批量转码 Wwise 编码（含 `0x8311` Platinum ADPCM、`0xFFFF` Wwise Vorbis、IMA、Opus、PCM 等）为标准 `.wav`，支持在输出树、缩略图网格与属性预览面板中一键就地转码；
   - 同步导出 Unity 原生 `AudioClip`（FSB5）。
 - **网络盘本地暂存**：自动检测 UNC 路径与网络映射盘，先顺序缓存至本地临时目录再并行解包。
-- **系统 Python 隔离管理**：不内置 Python 运行时，自动探测本机 64 位 Python 3.10+，并在 `%LOCALAPPDATA%\UnityBundleUnpacker\venv` 一键创建隔离虚拟环境（支持国内镜像与离线 wheel 目录），亦支持直接复用已配置好的系统 Python。
+- **灵活的 Python 运行环境管理**：全自包含版内置官方嵌入式 Python 3.12 与 `UnityPy`/`Pillow` 开箱即用；依赖框架版自动探测本机 64 位 Python 3.10+，支持在 `%LOCALAPPDATA%\UnityBundleUnpacker\venv` 一键创建隔离虚拟环境（支持镜像与离线 wheel 目录）或直接复用系统 Python。
 - **可停靠多面板工作台与内置预览**：
+  - 支持 PerMonitorV2 高 DPI（125% / 150% / 200%）自适应与无边框八方向窗口缩放；
   - 欢迎引导页支持拖放、目录/单包/ZIP 选择、路径直输与最近打开记录；
-  - 四区可拖拽/浮动/自动隐藏停靠工作台：左侧可折叠目录树（源资源树与输出文件树）、中区数据列表与资产画布（单文件缩放/棋盘格/像素尺寸/音视频/文本预览及目录缩略图网格）、右侧实时预览与文件重命名/参数配置面板、底部可分级过滤日志与问题诊断；
+  - 四区可拖拽/浮动/自动隐藏停靠工作台：左侧可折叠目录树（源资源树与输出文件树）、中区数据列表与资产画布（单文件缩放/棋盘格/像素尺寸/音视频/文本预览及目录缩略图网格）、右侧实时预览与文件重命名/参数配置面板、底部实时任务进度（阶段条、吞吐速率、ETA 与并行线程文件明细）/结构化输出日志/问题诊断面板；
+  - 源树、输出树、数据列表与缩略图网格均提供上下文右键菜单，支持单包/整目录解包、一键转码 WAV、资源管理器定位与路径复制；
   - 内置 WebView2 虚拟主机支持 HTTP `206 Partial Content` Range 流式读取。
 
 ## 项目结构
