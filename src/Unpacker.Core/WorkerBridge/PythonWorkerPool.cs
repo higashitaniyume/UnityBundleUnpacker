@@ -34,6 +34,17 @@ public sealed record WorkerErrorItem(
     [property: JsonPropertyName("message")] string Message
 );
 
+public sealed record WorkerProgressItem(
+    int JobId,
+    string Bundle,
+    string Stage,
+    int Completed,
+    int Total,
+    int Exported,
+    string? CurrentAsset,
+    string? Detail
+);
+
 public sealed record WorkerJobResult(
     int JobId,
     string Bundle,
@@ -89,7 +100,8 @@ public sealed class PythonWorkerPool : IAsyncDisposable
         IReadOnlyList<WorkerJobRequest> jobs,
         Action<WorkerJobResult>? onJobCompleted,
         CancellationToken ct,
-        Action<int, WorkerJobRequest, List<string>>? onJobStarted = null)
+        Action<int, WorkerJobRequest, List<string>>? onJobStarted = null,
+        Action<int, WorkerProgressItem, List<string>>? onJobProgress = null)
     {
         if (jobs.Count == 0) return [];
 
@@ -103,7 +115,7 @@ public sealed class PythonWorkerPool : IAsyncDisposable
         for (int i = 0; i < actualWorkers; i++)
         {
             int workerIndex = i;
-            tasks.Add(Task.Run(() => RunWorkerLoopAsync(workerIndex, queue, results, onJobStarted, onJobCompleted, ct), ct));
+            tasks.Add(Task.Run(() => RunWorkerLoopAsync(workerIndex, queue, results, onJobStarted, onJobProgress, onJobCompleted, ct), ct));
         }
 
         await Task.WhenAll(tasks).ConfigureAwait(false);
@@ -116,6 +128,7 @@ public sealed class PythonWorkerPool : IAsyncDisposable
         ConcurrentQueue<WorkerJobRequest> queue,
         ConcurrentBag<WorkerJobResult> results,
         Action<int, WorkerJobRequest, List<string>>? onJobStarted,
+        Action<int, WorkerProgressItem, List<string>>? onJobProgress,
         Action<WorkerJobResult>? onJobCompleted,
         CancellationToken ct)
     {
@@ -138,7 +151,18 @@ public sealed class PythonWorkerPool : IAsyncDisposable
                 WorkerJobResult res;
                 try
                 {
-                    res = await proc.ExecuteJobAsync(job, ct).ConfigureAwait(false);
+                    res = await proc.ExecuteJobAsync(
+                        job,
+                        prog =>
+                        {
+                            string slotText = prog.Total > 0
+                                ? $"[W{workerIndex + 1}] {job.BundleName} · {prog.Completed}/{prog.Total}" +
+                                  (!string.IsNullOrWhiteSpace(prog.CurrentAsset) ? $" ({prog.CurrentAsset})" : "")
+                                : $"[W{workerIndex + 1}] {job.BundleName} · {prog.Detail ?? prog.Stage}";
+                            Volatile.Write(ref _activeSlots[workerIndex], slotText);
+                            onJobProgress?.Invoke(workerIndex, prog, GetActiveItemsSnapshot());
+                        },
+                        ct).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
@@ -276,7 +300,10 @@ public sealed class PythonWorkerPool : IAsyncDisposable
             }
         }
 
-        public async Task<WorkerJobResult> ExecuteJobAsync(WorkerJobRequest job, CancellationToken ct)
+        public async Task<WorkerJobResult> ExecuteJobAsync(
+            WorkerJobRequest job,
+            Action<WorkerProgressItem>? onProgress,
+            CancellationToken ct)
         {
             if (_process is null || _process.HasExited)
                 throw new InvalidOperationException("Worker process is not running.");
@@ -285,47 +312,69 @@ public sealed class PythonWorkerPool : IAsyncDisposable
             await _process.StandardInput.WriteLineAsync(json.AsMemory(), ct).ConfigureAwait(false);
             await _process.StandardInput.FlushAsync(ct).ConfigureAwait(false);
 
-            string? line = await _process.StandardOutput.ReadLineAsync(ct).ConfigureAwait(false);
-            if (line is null)
+            while (true)
             {
-                throw new IOException($"Worker terminated unexpectedly while processing {job.RelativePath}.");
-            }
+                string? line = await _process.StandardOutput.ReadLineAsync(ct).ConfigureAwait(false);
+                if (line is null)
+                {
+                    throw new IOException($"Worker terminated unexpectedly while processing {job.RelativePath}.");
+                }
 
-            using var doc = JsonDocument.Parse(line);
-            var root = doc.RootElement;
-            string? mtype = root.TryGetProperty("type", out var te) ? te.GetString() : null;
-            if (mtype != "result")
-            {
-                throw new InvalidOperationException($"Unexpected worker message: {line}");
-            }
+                using var doc = JsonDocument.Parse(line);
+                var root = doc.RootElement;
+                string? mtype = root.TryGetProperty("type", out var te) ? te.GetString() : null;
+                if (mtype == "progress")
+                {
+                    if (onProgress is not null)
+                    {
+                        var prog = new WorkerProgressItem(
+                            JobId: root.TryGetProperty("jobId", out var jEl) && jEl.TryGetInt32(out int jv) ? jv : job.JobId,
+                            Bundle: root.TryGetProperty("bundle", out var bEl) ? (bEl.GetString() ?? job.RelativePath) : job.RelativePath,
+                            Stage: root.TryGetProperty("stage", out var sEl) ? (sEl.GetString() ?? "export") : "export",
+                            Completed: root.TryGetProperty("completed", out var cEl) && cEl.TryGetInt32(out int cv) ? cv : 0,
+                            Total: root.TryGetProperty("total", out var tEl) && tEl.TryGetInt32(out int tv) ? tv : 0,
+                            Exported: root.TryGetProperty("exported", out var eEl) && eEl.TryGetInt32(out int ev) ? ev : 0,
+                            CurrentAsset: root.TryGetProperty("currentAsset", out var aEl) && aEl.ValueKind == JsonValueKind.String ? aEl.GetString() : null,
+                            Detail: root.TryGetProperty("detail", out var dEl) && dEl.ValueKind == JsonValueKind.String ? dEl.GetString() : null
+                        );
+                        onProgress(prog);
+                    }
+                    continue;
+                }
 
-            return new WorkerJobResult(
-                JobId: root.GetProperty("jobId").GetInt32(),
-                Bundle: root.GetProperty("bundle").GetString() ?? job.RelativePath,
-                Exported: root.TryGetProperty("exported", out var exEl)
-                    ? (JsonSerializer.Deserialize<Dictionary<string, int>>(exEl.GetRawText(), JsonOpts) ?? new())
-                    : new(),
-                Skipped: root.TryGetProperty("skipped", out var skEl)
-                    ? (JsonSerializer.Deserialize<Dictionary<string, int>>(skEl.GetRawText(), JsonOpts) ?? new())
-                    : new(),
-                ObjectTypes: root.TryGetProperty("objectTypes", out var otEl)
-                    ? (JsonSerializer.Deserialize<Dictionary<string, int>>(otEl.GetRawText(), JsonOpts) ?? new())
-                    : new(),
-                ExtractedBanks: root.TryGetProperty("extractedBanks", out var ebEl)
-                    ? (JsonSerializer.Deserialize<List<string>>(ebEl.GetRawText(), JsonOpts) ?? [])
-                    : [],
-                Errors: root.TryGetProperty("errors", out var erEl)
-                    ? (JsonSerializer.Deserialize<List<WorkerErrorItem>>(erEl.GetRawText(), JsonOpts) ?? [])
-                    : [],
-                WorkerCrashed: false,
-                ExportedFiles: root.TryGetProperty("exportedFiles", out var efEl)
-                    ? (JsonSerializer.Deserialize<List<string>>(efEl.GetRawText(), JsonOpts) ?? [])
-                    : [],
-                OutputDirs: root.TryGetProperty("outputDirs", out var odEl)
-                    ? (JsonSerializer.Deserialize<List<string>>(odEl.GetRawText(), JsonOpts) ?? [])
-                    : [],
-                ExportedFilesTruncated: root.TryGetProperty("exportedFilesTruncated", out var trEl) && trEl.ValueKind == JsonValueKind.True
-            );
+                if (mtype != "result")
+                {
+                    throw new InvalidOperationException($"Unexpected worker message: {line}");
+                }
+
+                return new WorkerJobResult(
+                    JobId: root.GetProperty("jobId").GetInt32(),
+                    Bundle: root.GetProperty("bundle").GetString() ?? job.RelativePath,
+                    Exported: root.TryGetProperty("exported", out var exEl)
+                        ? (JsonSerializer.Deserialize<Dictionary<string, int>>(exEl.GetRawText(), JsonOpts) ?? new())
+                        : new(),
+                    Skipped: root.TryGetProperty("skipped", out var skEl)
+                        ? (JsonSerializer.Deserialize<Dictionary<string, int>>(skEl.GetRawText(), JsonOpts) ?? new())
+                        : new(),
+                    ObjectTypes: root.TryGetProperty("objectTypes", out var otEl)
+                        ? (JsonSerializer.Deserialize<Dictionary<string, int>>(otEl.GetRawText(), JsonOpts) ?? new())
+                        : new(),
+                    ExtractedBanks: root.TryGetProperty("extractedBanks", out var ebEl)
+                        ? (JsonSerializer.Deserialize<List<string>>(ebEl.GetRawText(), JsonOpts) ?? [])
+                        : [],
+                    Errors: root.TryGetProperty("errors", out var erEl)
+                        ? (JsonSerializer.Deserialize<List<WorkerErrorItem>>(erEl.GetRawText(), JsonOpts) ?? [])
+                        : [],
+                    WorkerCrashed: false,
+                    ExportedFiles: root.TryGetProperty("exportedFiles", out var efEl)
+                        ? (JsonSerializer.Deserialize<List<string>>(efEl.GetRawText(), JsonOpts) ?? [])
+                        : [],
+                    OutputDirs: root.TryGetProperty("outputDirs", out var odEl)
+                        ? (JsonSerializer.Deserialize<List<string>>(odEl.GetRawText(), JsonOpts) ?? [])
+                        : [],
+                    ExportedFilesTruncated: root.TryGetProperty("exportedFilesTruncated", out var trEl) && trEl.ValueKind == JsonValueKind.True
+                );
+            }
         }
 
         public async Task ShutdownGracefullyAsync()

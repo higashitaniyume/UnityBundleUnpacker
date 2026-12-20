@@ -278,6 +278,7 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
                 ));
 
                 long lastHeartbeatTick = Environment.TickCount64;
+                var inFlightExported = new int[jobs.Count + 1];
                 try
                 {
                     await using var pool = new PythonWorkerPool(env.ActivePythonPath!, env.WorkerScriptPath!, options.MaxWorkers);
@@ -289,7 +290,10 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
                             int done = Interlocked.Increment(ref completedBundles);
                             int exp = res.Exported.Values.Sum();
                             int errs = res.Errors.Count;
-                            int totExp = Interlocked.Add(ref runningExported, exp);
+                            int prevInFlight = res.JobId >= 0 && res.JobId < inFlightExported.Length
+                                ? Interlocked.Exchange(ref inFlightExported[res.JobId], exp)
+                                : 0;
+                            int totExp = Interlocked.Add(ref runningExported, exp - prevInFlight);
                             int totErr = Interlocked.Add(ref runningErrors, errs);
                             long pb = Interlocked.Add(ref processedBundleBytes, jobSizeById.GetValueOrDefault(res.JobId));
                             var active = pool.GetActiveItemsSnapshot();
@@ -368,6 +372,75 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
                                 ActiveItems: active,
                                 Detail: $"开始处理: {job.RelativePath}{depInfo}"
                             ));
+                        },
+                        onJobProgress: (_, prog, active) =>
+                        {
+                            int prev = prog.JobId >= 0 && prog.JobId < inFlightExported.Length
+                                ? Interlocked.Exchange(ref inFlightExported[prog.JobId], prog.Exported)
+                                : 0;
+                            int totExp = Interlocked.Add(ref runningExported, prog.Exported - prev);
+                            int totErr = Volatile.Read(ref runningErrors);
+
+                            if (jobs.Count == 1)
+                            {
+                                long estBytes = prog.Stage == "export" && prog.Total > 0
+                                    ? (long)(totalBundleBytes * Math.Clamp((double)prog.Completed / prog.Total, 0.0, 1.0))
+                                    : 0;
+                                string stageMsg = prog.Stage switch
+                                {
+                                    "load" => $"正在加载单包: {Path.GetFileName(prog.Bundle)}",
+                                    "deps" => $"正在加载链式依赖 ({prog.Completed}/{prog.Total})",
+                                    "scan" => $"正在解析包内对象 ({prog.Completed}/{prog.Total})",
+                                    _ => prog.Total > 0
+                                        ? $"正在解包单包资产 ({prog.Completed}/{prog.Total})"
+                                        : $"正在解包单包: {Path.GetFileName(prog.Bundle)}"
+                                };
+
+                                long nowTick = Environment.TickCount64;
+                                if (prog.Stage == "export" && prog.Total > 0 && nowTick - Interlocked.Read(ref lastHeartbeatTick) >= 2500)
+                                {
+                                    Interlocked.Exchange(ref lastHeartbeatTick, nowTick);
+                                    double pct = prog.Completed * 100.0 / prog.Total;
+                                    onLog?.Invoke(new("info", "Bundle",
+                                        $"单包进度 {prog.Completed}/{prog.Total} ({pct:F1}%) | 已导出 {totExp} 文件 | {prog.CurrentAsset ?? prog.Bundle}"));
+                                }
+
+                                onProgress?.Invoke(new UnpackProgressEvent(
+                                    Phase: "unpack",
+                                    Completed: prog.Completed,
+                                    Total: prog.Total,
+                                    ExportedFiles: totExp,
+                                    ErrorCount: totErr,
+                                    ElapsedSeconds: sw.Elapsed.TotalSeconds,
+                                    CurrentItem: prog.CurrentAsset ?? prog.Bundle,
+                                    Message: stageMsg,
+                                    ProcessedBytes: estBytes,
+                                    TotalBytes: totalBundleBytes,
+                                    ActiveWorkers: active.Count,
+                                    ActiveItems: active,
+                                    Detail: prog.Detail ?? prog.CurrentAsset ?? prog.Bundle
+                                ));
+                            }
+                            else
+                            {
+                                int done = Volatile.Read(ref completedBundles);
+                                long pb = Volatile.Read(ref processedBundleBytes);
+                                onProgress?.Invoke(new UnpackProgressEvent(
+                                    Phase: "unpack",
+                                    Completed: done,
+                                    Total: jobs.Count,
+                                    ExportedFiles: totExp,
+                                    ErrorCount: totErr,
+                                    ElapsedSeconds: sw.Elapsed.TotalSeconds,
+                                    CurrentItem: prog.CurrentAsset ?? prog.Bundle,
+                                    Message: $"正在解包 Bundle ({done}/{jobs.Count})",
+                                    ProcessedBytes: pb,
+                                    TotalBytes: totalBundleBytes,
+                                    ActiveWorkers: active.Count,
+                                    ActiveItems: active,
+                                    Detail: prog.Detail ?? $"{prog.Bundle} ({prog.Completed}/{prog.Total})"
+                                ));
+                            }
                         }).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)

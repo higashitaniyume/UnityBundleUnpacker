@@ -1,6 +1,8 @@
 import json
+import time
 import traceback
 from pathlib import Path
+from typing import Callable
 
 import UnityPy
 
@@ -17,7 +19,22 @@ from .io_utils import (
 from .plugins import load_decrypt_plugin, read_stripped_bundle_bytes
 
 
-def handle_unpack_job(job: dict) -> dict:
+_UNITY_TYPE_TO_EXPORT_KEY = {
+    "Texture2D": "Texture2D",
+    "Sprite": "Sprite",
+    "Cubemap": "Cubemap",
+    "VideoClip": "VideoClip",
+    "TextAsset": "TextAsset",
+    "AudioClip": "Audio",
+    "Font": "Font",
+    "Mesh": "Mesh",
+    "Shader": "Shader",
+    "AnimationClip": "AnimationClip",
+    "Material": "Material",
+}
+
+
+def handle_unpack_job(job: dict, on_progress: Callable[[dict], None] | None = None) -> dict:
     job_id = job["jobId"]
     bundle_path = job["bundlePath"]
     bundle_name = job["bundleName"]
@@ -40,11 +57,43 @@ def handle_unpack_job(job: dict) -> dict:
     output_dirs: list[str] = []
     output_dirs_seen: set[str] = set()
     errors: list[dict] = []
+    exported_total = 0
+    last_progress_emit = 0.0
 
     max_tracked_files = 500
 
+    def emit_progress(
+        stage: str,
+        completed: int,
+        total: int,
+        current_asset: str | None = None,
+        detail: str | None = None,
+        force: bool = False,
+    ) -> None:
+        nonlocal last_progress_emit
+        if on_progress is None:
+            return
+        now = time.monotonic()
+        if not force and (now - last_progress_emit) < 0.12:
+            return
+        last_progress_emit = now
+        on_progress({
+            "type": "progress",
+            "jobId": job_id,
+            "bundle": relative_path,
+            "stage": stage,
+            "completed": completed,
+            "total": total,
+            "exported": exported_total,
+            "currentAsset": current_asset,
+            "detail": detail,
+        })
+
     def inc(d: dict, k: str, n: int = 1):
+        nonlocal exported_total
         d[k] = d.get(k, 0) + n
+        if d is exported:
+            exported_total += n
 
     def track_output(saved_path: Path):
         nonlocal exported_files_truncated
@@ -64,6 +113,7 @@ def handle_unpack_job(job: dict) -> dict:
 
     try:
         decrypt_fn = load_decrypt_plugin(decrypt_plugin)
+        emit_progress("load", 0, 0, bundle_name, f"正在读取并解析 Bundle: {bundle_name}", force=True)
         primary_bytes = read_stripped_bundle_bytes(bundle_path, header_offset, decrypt_fn, use_cache=False)
 
         if keep_stripped:
@@ -90,9 +140,17 @@ def handle_unpack_job(job: dict) -> dict:
             elif hasattr(bf, "objects"):
                 primary_objects.extend(bf.objects.values())
 
-        for dep in deps:
+        for dep_idx, dep in enumerate(deps, 1):
             dep_path = dep["path"]
             dep_off = int(dep.get("headerOffset", 0))
+            emit_progress(
+                "deps",
+                dep_idx - 1,
+                len(deps),
+                Path(dep_path).name,
+                f"正在加载链式依赖 ({dep_idx}/{len(deps)}): {Path(dep_path).name}",
+                force=(dep_idx == 1),
+            )
             try:
                 dep_bytes = read_stripped_bundle_bytes(dep_path, dep_off, decrypt_fn, use_cache=True)
                 env.load_file(dep_bytes, name=Path(dep_path).name, is_dependency=True)
@@ -102,7 +160,10 @@ def handle_unpack_job(job: dict) -> dict:
         pid_to_container: dict[int, str] = {}
         diced_sprite_atlas_map: dict[int, str] = {}
 
-        for o in primary_objects:
+        total_primary_objects = len(primary_objects)
+        emit_progress("scan", 0, total_primary_objects, bundle_name, f"正在解析对象表 (共 {total_primary_objects} 个对象)...", force=True)
+
+        for scan_idx, o in enumerate(primary_objects, 1):
             tname = o.type.name
             inc(object_types, tname)
             if tname == "AssetBundle":
@@ -130,6 +191,13 @@ def handle_unpack_job(job: dict) -> dict:
                             extracted_banks.append(str(saved_bnk))
                             track_output(saved_bnk)
                             inc(exported, "WwiseSoundBank(.bnk)")
+                            emit_progress(
+                                "scan",
+                                scan_idx,
+                                total_primary_objects,
+                                f"{bnk_name}.bnk",
+                                f"已提取 Wwise SoundBank: {bnk_name}.bnk",
+                            )
                             ev_names = tree.get("eventNames")
                             if ev_names:
                                 ev_json = json.dumps(
@@ -140,6 +208,8 @@ def handle_unpack_job(job: dict) -> dict:
                                 saved_bnk.with_suffix(".events.json").write_bytes(ev_json)
                 except Exception:
                     pass
+            if scan_idx % 200 == 0:
+                emit_progress("scan", scan_idx, total_primary_objects, bundle_name, f"正在解析对象表 ({scan_idx}/{total_primary_objects})...")
 
         iid_to_pks: dict[str, list] = {}
         for ce in cat_entries:
@@ -150,8 +220,17 @@ def handle_unpack_job(job: dict) -> dict:
         tex_count = object_types.get("Texture2D", 0)
         text_count = object_types.get("TextAsset", 0)
 
-        for o in primary_objects:
+        export_targets = [
+            o for o in primary_objects
+            if _UNITY_TYPE_TO_EXPORT_KEY.get(o.type.name) in export_types
+        ]
+        export_total = len(export_targets)
+        if export_total > 0:
+            emit_progress("export", 0, export_total, bundle_name, f"开始导出 {export_total} 个匹配资产...", force=True)
+
+        for exp_idx, o in enumerate(export_targets, 1):
             tname = o.type.name
+            last_asset_label: str | None = None
             try:
                 if tname == "Texture2D" and "Texture2D" in export_types:
                     tex = o.read()
@@ -182,6 +261,7 @@ def handle_unpack_job(job: dict) -> dict:
                     saved = write_bytes_atomic_unique(target, o.path_id, png_bytes)
                     track_output(saved)
                     inc(exported, "Texture2D(.png)")
+                    last_asset_label = f"Texture2D: {saved.name}"
 
                 elif tname == "Sprite" and "Sprite" in export_types:
                     spr = o.read()
@@ -195,6 +275,7 @@ def handle_unpack_job(job: dict) -> dict:
                     saved = write_bytes_atomic_unique(target, o.path_id, png_bytes)
                     track_output(saved)
                     inc(exported, "Sprite(.png)")
+                    last_asset_label = f"Sprite: {saved.name}"
 
                 elif tname == "Cubemap" and "Cubemap" in export_types:
                     cm = o.read()
@@ -207,6 +288,7 @@ def handle_unpack_job(job: dict) -> dict:
                     saved = write_bytes_atomic_unique(target, o.path_id, png_bytes)
                     track_output(saved)
                     inc(exported, "Cubemap(.png)")
+                    last_asset_label = f"Cubemap: {saved.name}"
 
                 elif tname == "VideoClip" and "VideoClip" in export_types:
                     vc = o.read()
@@ -227,6 +309,7 @@ def handle_unpack_job(job: dict) -> dict:
                     saved = write_bytes_atomic_unique(target, o.path_id, raw_vid)
                     track_output(saved)
                     inc(exported, f"VideoClip({ext})")
+                    last_asset_label = f"VideoClip: {saved.name}"
 
                 elif tname == "TextAsset" and "TextAsset" in export_types:
                     ta = o.read()
@@ -245,6 +328,7 @@ def handle_unpack_job(job: dict) -> dict:
                     saved = write_bytes_atomic_unique(target, o.path_id, raw_bytes)
                     track_output(saved)
                     inc(exported, f"TextAsset({ext or Path(t_name).suffix or '.raw'})")
+                    last_asset_label = f"TextAsset: {saved.name}"
 
                 elif tname == "AudioClip" and "Audio" in export_types:
                     ac = o.read()
@@ -257,6 +341,7 @@ def handle_unpack_job(job: dict) -> dict:
                         saved = write_bytes_atomic_unique(target, o.path_id, sdata)
                         track_output(saved)
                         inc(exported, "AudioClip")
+                        last_asset_label = f"AudioClip: {saved.name}"
 
                 elif tname == "Font" and "Font" in export_types:
                     ft = o.read()
@@ -271,6 +356,7 @@ def handle_unpack_job(job: dict) -> dict:
                     saved = write_bytes_atomic_unique(target, o.path_id, raw_font)
                     track_output(saved)
                     inc(exported, f"Font({ext})")
+                    last_asset_label = f"Font: {saved.name}"
 
                 elif tname == "Mesh" and "Mesh" in export_types:
                     mesh = o.read()
@@ -283,6 +369,7 @@ def handle_unpack_job(job: dict) -> dict:
                     saved = write_bytes_atomic_unique(target, o.path_id, obj_str.encode("utf-8"))
                     track_output(saved)
                     inc(exported, "Mesh(.obj)")
+                    last_asset_label = f"Mesh: {saved.name}"
 
                 elif tname == "Shader" and "Shader" in export_types:
                     sh = o.read()
@@ -298,6 +385,7 @@ def handle_unpack_job(job: dict) -> dict:
                     saved = write_bytes_atomic_unique(target, o.path_id, sh_txt.encode("utf-8"))
                     track_output(saved)
                     inc(exported, "Shader(.shader)")
+                    last_asset_label = f"Shader: {saved.name}"
 
                 elif tname == "AnimationClip" and "AnimationClip" in export_types:
                     tree = o.read_typetree()
@@ -307,6 +395,7 @@ def handle_unpack_job(job: dict) -> dict:
                     saved = write_bytes_atomic_unique(target, o.path_id, data)
                     track_output(saved)
                     inc(exported, "AnimationClip(.json)")
+                    last_asset_label = f"AnimationClip: {saved.name}"
 
                 elif tname == "Material" and "Material" in export_types:
                     tree = o.read_typetree()
@@ -316,9 +405,20 @@ def handle_unpack_job(job: dict) -> dict:
                     saved = write_bytes_atomic_unique(target, o.path_id, data)
                     track_output(saved)
                     inc(exported, "Material(.json)")
+                    last_asset_label = f"Material: {saved.name}"
 
             except Exception as ex:
                 errors.append({"assetType": tname, "pathId": str(o.path_id), "message": str(ex)})
+
+            asset_desc = last_asset_label or f"{tname} #{o.path_id}"
+            emit_progress(
+                "export",
+                exp_idx,
+                export_total,
+                asset_desc,
+                f"正在导出 ({exp_idx}/{export_total}): {asset_desc}",
+                force=(exp_idx == export_total),
+            )
 
     except Exception as ex:
         errors.append({"assetType": "BUNDLE_LOAD", "pathId": None, "message": f"{ex}\n{traceback.format_exc(limit=3)}"})

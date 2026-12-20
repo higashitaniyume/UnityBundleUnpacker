@@ -72,6 +72,7 @@ class WorkerPackageTests(unittest.TestCase):
             fake_bundle = Path(td) / "empty.bundle"
             fake_bundle.write_bytes(b"not_a_real_bundle")
             out_dir = Path(td) / "out"
+            progress_events = []
             res = handle_unpack_job(
                 {
                     "jobId": 1,
@@ -80,9 +81,13 @@ class WorkerPackageTests(unittest.TestCase):
                     "relativePath": "empty.bundle",
                     "outRoot": str(out_dir),
                     "exportTypes": ["Sprite", "Texture2D"],
-                }
+                },
+                on_progress=progress_events.append,
             )
             self.assertEqual(res["type"], "result")
+            self.assertGreaterEqual(len(progress_events), 1)
+            self.assertEqual(progress_events[0]["type"], "progress")
+            self.assertEqual(progress_events[0]["stage"], "load")
             self.assertIn("exportedFiles", res)
             self.assertIn("outputDirs", res)
             self.assertIn("exportedFilesTruncated", res)

@@ -50,6 +50,6 @@ def main() -> None:
             emit({"type": "bye"})
             break
         elif mtype == "unpack":
-            emit(handle_unpack_job(msg))
+            emit(handle_unpack_job(msg, on_progress=emit))
         else:
             emit({"type": "protocol_error", "message": f"Unknown message type: {mtype}"})
