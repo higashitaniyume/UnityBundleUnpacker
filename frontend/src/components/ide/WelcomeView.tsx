@@ -96,7 +96,7 @@ export function WelcomeView({ isDraggingOver }: WelcomeViewProps) {
   }
 
   return (
-    <main className="flex-1 min-h-0 scroller bg-background text-foreground">
+    <main className="flex-1 min-h-0 scroller-y bg-background text-foreground">
       <div className="mx-auto flex min-h-full w-full max-w-[980px] flex-col justify-center gap-4 px-7 py-6">
         {/* IDE Start Header */}
         <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-3.5">
@@ -418,7 +418,7 @@ export function WelcomeView({ isDraggingOver }: WelcomeViewProps) {
                 )}
               </div>
             ) : (
-              <ul className="divide-y divide-border/50 max-h-[228px] scroller">
+              <ul className="divide-y divide-border/50 max-h-[228px] scroller-y">
                 {recents.map((item) => {
                   const { leaf, parent } = splitPathLeaf(item.path);
                   const [stem, ext] = item.kind === 'folder' ? [leaf, ''] : splitFileName(leaf);

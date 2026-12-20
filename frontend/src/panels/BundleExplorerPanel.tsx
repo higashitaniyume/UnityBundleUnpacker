@@ -1,14 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
+  ArrowUpRight,
   AudioLines,
   Box,
+  CheckCircle2,
   CheckSquare,
   ChevronDown,
   ChevronRight,
   ChevronsDownUp,
   ChevronsUpDown,
   Copy,
+  Filter,
   Folder,
   FolderOpen,
   FolderTree,
@@ -31,6 +34,13 @@ import {
 } from '@/components/ui/context-menu';
 import { bridge, type BundleFileEntry, type LooseAudioEntry } from '@/lib/bridge';
 import {
+  ALL_EXPORT_TYPE_KEYS,
+  buildBundleOutputLookup,
+  findBundleOutputRecord,
+  formatExportFilterSummary,
+  isPartialExportFilter,
+} from '@/lib/bundleOutputs';
+import {
   buildFileTree,
   collectAllFolderPaths,
   collectTopFolderPaths,
@@ -47,6 +57,8 @@ type SourceTreeItem =
 export function BundleExplorerPanel() {
   const {
     scanResult,
+    bundleOutputs,
+    settings,
     outputDir,
     selectedBundleFolder,
     selectedBundleId,
@@ -60,11 +72,15 @@ export function BundleExplorerPanel() {
     toggleCheckedBundle,
     setCheckedBundles,
     runUnpack,
+    jumpToBundleOutputs,
     decodeAudioFiles,
   } = useUnpackerStore();
 
   const isBusy = scanning || unpacking || decodingAudio;
+  const partialFilter = isPartialExportFilter(settings.exportTypes);
+  const filterSummary = formatExportFilterSummary(settings.exportTypes);
   const checkedSet = useMemo(() => new Set(checkedBundleIds), [checkedBundleIds]);
+  const outputLookup = useMemo(() => buildBundleOutputLookup(bundleOutputs), [bundleOutputs]);
 
   function copyVal(label: string, val: string) {
     navigator.clipboard?.writeText(val).then(() => toast.success(`已复制${label}`));
@@ -234,7 +250,7 @@ export function BundleExplorerPanel() {
       )}
 
       {/* Virtualized Tree / List */}
-      <div ref={scrollRef} className="flex-1 scroller" role="tree" aria-label="源资源目录树">
+      <div ref={scrollRef} className="flex-1 scroller-y" role="tree" aria-label="源资源目录树">
         {visibleRows.length === 0 ? (
           <div className="flex flex-col items-center justify-center gap-1.5 p-6 text-center text-[11.5px] text-muted-foreground">
             <PackageSearch className="h-5 w-5 opacity-50" aria-hidden="true" />
@@ -318,11 +334,22 @@ export function BundleExplorerPanel() {
                         <>
                           <ContextMenuItem
                             disabled={isBusy || !outputDir.trim() || !env?.readyToUnpack}
-                            onSelect={() => runUnpack(folderBundleIds)}
+                            onSelect={() =>
+                              runUnpack(folderBundleIds, { exportTypesOverride: [...ALL_EXPORT_TYPE_KEYS] })
+                            }
                           >
                             <Play className="h-3.5 w-3.5 text-sky-400" />
-                            <span>一键解包此目录全部 Bundle ({folderBundleIds.length})</span>
+                            <span>一键解包此目录全部资源 ({folderBundleIds.length} 包)</span>
                           </ContextMenuItem>
+                          {partialFilter && settings.exportTypes.length > 0 && (
+                            <ContextMenuItem
+                              disabled={isBusy || !outputDir.trim() || !env?.readyToUnpack}
+                              onSelect={() => runUnpack(folderBundleIds)}
+                            >
+                              <Filter className="h-3.5 w-3.5 text-amber-400" />
+                              <span>仅按当前筛选解包此目录 ({filterSummary})</span>
+                            </ContextMenuItem>
+                          )}
                           <ContextMenuItem
                             onSelect={() => setCheckedBundles(Array.from(new Set([...checkedBundleIds, ...folderBundleIds])))}
                           >
@@ -451,11 +478,12 @@ export function BundleExplorerPanel() {
               const b = row.item.bundle;
               const active = b.id === selectedBundleId;
               const isChecked = checkedSet.has(b.id);
+              const outRec = findBundleOutputRecord(b, outputLookup);
+              const hasOutputs = Boolean(outRec && outRec.exportedCount > 0);
               return (
                 <ContextMenu key={`b:${b.id}`}>
                   <ContextMenuTrigger asChild>
-                    <button
-                      type="button"
+                    <div
                       role="treeitem"
                       aria-selected={active}
                       onClick={() => selectBundle(b.id)}
@@ -477,6 +505,20 @@ export function BundleExplorerPanel() {
                       <span className="truncate flex-1 ide-mono" title={b.relativePath}>
                         {b.fileName}
                       </span>
+                      {hasOutputs && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void jumpToBundleOutputs(b);
+                          }}
+                          title={`已导出 ${outRec!.exportedCount} 个文件 · 点击跳转到输出树`}
+                          className="inline-flex h-4 items-center gap-0.5 rounded-xs border border-emerald-500/45 bg-emerald-500/15 px-1 ide-mono text-[9.5px] text-emerald-400 hover:bg-emerald-500/30 cursor-pointer shrink-0"
+                        >
+                          <CheckCircle2 className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                          <span className="tabular-nums">{outRec!.exportedCount}</span>
+                        </button>
+                      )}
                       {b.headerOffset > 0 && (
                         <span title={`+${b.headerOffset}B 混淆前缀`} className="inline-flex shrink-0">
                           <Lock className="h-3 w-3 text-amber-400" aria-hidden="true" />
@@ -490,25 +532,43 @@ export function BundleExplorerPanel() {
                       <span className="ide-mono text-[10px] text-muted-foreground shrink-0 tabular-nums">
                         {formatBytes(b.fileSize)}
                       </span>
-                    </button>
+                    </div>
                   </ContextMenuTrigger>
                   <ContextMenuContent>
                     <ContextMenuLabel>{b.fileName}</ContextMenuLabel>
                     <ContextMenuSeparator />
+                    {hasOutputs && (
+                      <>
+                        <ContextMenuItem onSelect={() => void jumpToBundleOutputs(b)}>
+                          <ArrowUpRight className="h-3.5 w-3.5 text-emerald-400" />
+                          <span>跳转到输出树对应资源 ({outRec!.exportedCount})</span>
+                        </ContextMenuItem>
+                        <ContextMenuSeparator />
+                      </>
+                    )}
                     <ContextMenuItem
                       disabled={isBusy || !outputDir.trim() || !env?.readyToUnpack}
-                      onSelect={() => runUnpack([b.id])}
+                      onSelect={() => runUnpack([b.id], { exportTypesOverride: [...ALL_EXPORT_TYPE_KEYS] })}
                     >
                       <Play className="h-3.5 w-3.5 text-sky-400" />
-                      <span>立即单包解包</span>
+                      <span>立即解包全部资源</span>
                     </ContextMenuItem>
+                    {partialFilter && settings.exportTypes.length > 0 && (
+                      <ContextMenuItem
+                        disabled={isBusy || !outputDir.trim() || !env?.readyToUnpack}
+                        onSelect={() => runUnpack([b.id])}
+                      >
+                        <Filter className="h-3.5 w-3.5 text-amber-400" />
+                        <span>仅按当前筛选解包 ({filterSummary})</span>
+                      </ContextMenuItem>
+                    )}
                     {checkedBundleIds.length > 0 && (
                       <ContextMenuItem
                         disabled={isBusy || !outputDir.trim() || !env?.readyToUnpack}
-                        onSelect={() => runUnpack(checkedBundleIds)}
+                        onSelect={() => runUnpack(checkedBundleIds, { exportTypesOverride: [...ALL_EXPORT_TYPE_KEYS] })}
                       >
                         <Play className="h-3.5 w-3.5 text-emerald-400" />
-                        <span>解包已勾选 Bundle ({checkedBundleIds.length})</span>
+                        <span>解包已勾选 Bundle 全部资源 ({checkedBundleIds.length})</span>
                       </ContextMenuItem>
                     )}
                     <ContextMenuItem onSelect={() => toggleCheckedBundle(b.id)}>

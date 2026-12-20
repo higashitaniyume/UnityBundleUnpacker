@@ -8,6 +8,7 @@ using System.Windows;
 using Microsoft.Extensions.Logging;
 using Microsoft.Web.WebView2.Core;
 using UnityBundleUnpacker.Core.Abstractions;
+using UnityBundleUnpacker.Core.Browsing;
 using UnityBundleUnpacker.Core.Models;
 using UnityBundleUnpacker.Core.Settings;
 using UnityBundleUnpacker.Core.Workspace;
@@ -147,6 +148,7 @@ public sealed class WebViewRpcDispatcher
                 "audio.decode" => await DecodeAudioAsync(param, EmitEvent),
                 "browser.categories" => GetCategories(param),
                 "browser.list" => ListFiles(param),
+                "browser.bundleOutputs" => GetBundleOutputs(param),
                 "browser.readText" => ReadText(param),
                 "browser.renameFile" => RenameFile(param),
                 "shell.inspectPath" => InspectPath(param),
@@ -519,6 +521,10 @@ public sealed class WebViewRpcDispatcher
             sw.Stop();
             int decodedOk = tracks.Count(t => t.Success);
             int failed = tracks.Count(t => !t.Success);
+            if (decodedOk > 0)
+            {
+                try { BundleOutputIndexStore.AttachDecodedWwiseTracks(outputDir, tracks); } catch { }
+            }
             EmitThrottledProgress(
                 new UnpackProgressEvent("done", tracks.Count, tracks.Count, decodedOk, failed, sw.Elapsed.TotalSeconds, null, $"Wwise 音频解码完成（成功 {decodedOk}，失败 {failed}）"),
                 emitEvent);
@@ -603,6 +609,13 @@ public sealed class WebViewRpcDispatcher
         return _browser.ListFiles(dir, cat, q, limit);
     }
 
+    private object GetBundleOutputs(JsonElement param)
+    {
+        string dir = GetString(param, "outputDir") ?? _resourceHandler.PreviewRoot ?? "";
+        if (!string.IsNullOrWhiteSpace(dir)) _resourceHandler.PreviewRoot = dir;
+        return BundleOutputIndexStore.Load(dir, verifyExistsOnDisk: true);
+    }
+
     private object ReadText(JsonElement param)
     {
         string dir = GetString(param, "outputDir") ?? _resourceHandler.PreviewRoot ?? "";
@@ -616,7 +629,9 @@ public sealed class WebViewRpcDispatcher
         string dir = GetString(param, "outputDir") ?? _resourceHandler.PreviewRoot ?? "";
         string rel = GetString(param, "relativePath") ?? "";
         string newName = GetString(param, "newFileName") ?? "";
-        return _browser.RenameFile(dir, rel, newName);
+        var updated = _browser.RenameFile(dir, rel, newName);
+        try { BundleOutputIndexStore.UpdateRenamedFile(dir, rel, updated.RelativePath); } catch { }
+        return updated;
     }
 
     private static object GetWindowState(Window owner)

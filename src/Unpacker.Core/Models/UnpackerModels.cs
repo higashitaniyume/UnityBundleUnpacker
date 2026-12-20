@@ -153,7 +153,8 @@ public sealed record UnpackSummary(
     List<UnpackError> Errors,
     List<AudioTrackManifestEntry> AudioTracks,
     int MissingExternalCabCount = 0,
-    List<string>? MissingCabSummary = null
+    List<string>? MissingCabSummary = null,
+    List<string>? ExportTypesUsed = null
 );
 
 public sealed record PythonCandidate(
@@ -200,3 +201,25 @@ public sealed record OutputFileItem(
     long SizeBytes,
     string PreviewKind
 );
+
+public sealed record BundleOutputRecord(
+    string BundleId,
+    string SourcePath,
+    string RelativePath,
+    string BundleName,
+    string LastUnpackedUtc,
+    List<string> ExportTypesUsed,
+    int ExportedCount,
+    Dictionary<string, int> ExportedCounts,
+    Dictionary<string, int> ObjectTypes,
+    List<string> OutputDirs,
+    List<string> OutputFiles,
+    bool OutputFilesTruncated = false
+);
+
+public sealed class BundleOutputIndex
+{
+    public int SchemaVersion { get; set; } = 1;
+    public string UpdatedUtc { get; set; } = "";
+    public List<BundleOutputRecord> Bundles { get; set; } = [];
+}

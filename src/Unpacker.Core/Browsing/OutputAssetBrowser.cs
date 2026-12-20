@@ -4,6 +4,15 @@ namespace UnityBundleUnpacker.Core.Browsing;
 
 public static class OutputAssetBrowser
 {
+    private static bool IsInternalMetadataFile(string relPath)
+    {
+        if (relPath.Equals(BundleOutputIndexStore.IndexFileName, StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (relPath.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase))
+            return true;
+        return false;
+    }
+
     public static List<OutputFileItem> ListFiles(string outputDir, string? category = null, string? query = null, int limit = 500)
     {
         if (string.IsNullOrWhiteSpace(outputDir) || !Directory.Exists(outputDir))
@@ -15,6 +24,7 @@ public static class OutputAssetBrowser
         foreach (string file in Directory.EnumerateFiles(outputDir, "*", opts))
         {
             string rel = Path.GetRelativePath(outputDir, file).Replace('\\', '/');
+            if (IsInternalMetadataFile(rel)) continue;
             int slash = rel.IndexOf('/');
             string cat = slash > 0 ? rel[..slash] : "Root";
 
@@ -58,6 +68,7 @@ public static class OutputAssetBrowser
         foreach (string file in Directory.EnumerateFiles(outputDir, "*", opts))
         {
             string rel = Path.GetRelativePath(outputDir, file).Replace('\\', '/');
+            if (IsInternalMetadataFile(rel)) continue;
             int slash = rel.IndexOf('/');
             string cat = slash > 0 ? rel[..slash] : "Root";
             counts[cat] = counts.GetValueOrDefault(cat) + 1;

@@ -4,6 +4,9 @@ import {
   bridge,
   type AppSettings,
   type AudioDecodeResult,
+  type BundleFileEntry,
+  type BundleOutputIndex,
+  type BundleOutputRecord,
   type DecryptPluginInfo,
   type EnvStatus,
   type LaunchContext,
@@ -20,6 +23,14 @@ import {
   type WorkspacePromoteResult,
   type WorkspaceUnpackConfig,
 } from '@/lib/bridge';
+import {
+  ALL_EXPORT_TYPE_KEYS,
+  buildBundleOutputLookup,
+  findBundleOutputRecord,
+  findCommonParentFolder,
+  findExcludedObjectTypes,
+  matchBundleOutputFiles,
+} from '@/lib/bundleOutputs';
 import { suggestOutputDir } from '@/lib/utils';
 
 export interface ConsoleLogEntry {
@@ -69,6 +80,7 @@ const DEFAULT_SETTINGS: AppSettings = {
 };
 
 let logSeq = 1;
+let jumpSeq = 1;
 function nowTime(): string {
   const d = new Date();
   return d.toTimeString().slice(0, 8);
@@ -147,9 +159,30 @@ export interface PendingOpenSource {
   opts: OpenInputOptions;
 }
 
+export interface OutputJumpTarget {
+  nonce: number;
+  bundleId: string;
+  bundleName: string;
+  highlightPaths: string[];
+  targetFolder: string | null;
+  targetFilePath: string | null;
+  exportedCount: number;
+}
+
+export interface OutputBundleScope {
+  bundleId: string;
+  bundleName: string;
+  record: BundleOutputRecord;
+  filterOutputTree: boolean;
+}
+
+export interface RunUnpackOptions {
+  exportTypesOverride?: string[] | null;
+}
+
 interface UnpackerState {
   viewMode: 'welcome' | 'workbench';
-  pendingFocusPanel: string | null;
+  pendingFocusPanels: string[];
   autoScanOnSelect: boolean;
   windowMaximized: boolean;
   windowActive: boolean;
@@ -178,11 +211,14 @@ interface UnpackerState {
   viewportMode: 'single' | 'gallery';
   inspectorTarget: 'bundle' | 'file';
 
-  // Output browser cache
+  // Output browser cache & bundle provenance
   browserCategories: Record<string, number>;
   browserCategory: string;
   browserQuery: string;
   browserFiles: OutputFileItem[];
+  bundleOutputs: BundleOutputRecord[];
+  outputJumpTarget: OutputJumpTarget | null;
+  outputBundleScope: OutputBundleScope | null;
 
   // Runtime environment
   env: EnvStatus | null;
@@ -212,7 +248,8 @@ interface UnpackerState {
   continuePendingSourceAsTemporary: () => Promise<boolean>;
   setAboutDialogOpen: (open: boolean) => void;
   enterWorkbench: (focusPanel?: string) => void;
-  clearPendingFocusPanel: () => void;
+  focusPanels: (panelIds: string[]) => void;
+  clearPendingFocusPanels: () => void;
   showWelcome: () => void;
 
   createWorkspace: (params: { targetDir: string; name?: string; subfolderName?: string }) => Promise<boolean>;
@@ -249,10 +286,14 @@ interface UnpackerState {
   selectFile: (file: OutputFileItem | null, openInSingleViewport?: boolean) => void;
   setViewportMode: (mode: 'single' | 'gallery') => void;
   renameSelectedFile: (newFileName: string) => Promise<boolean>;
+  jumpToBundleOutputs: (bundle: BundleFileEntry, opts?: { scopeTreeOnly?: boolean }) => Promise<void>;
+  setOutputBundleTreeFilter: (onlyBundle: boolean) => void;
+  clearOutputBundleScope: () => void;
 
   setSelectedSystemPy: (path: string) => void;
   setOfflineWheelDir: (dir: string) => void;
   toggleExportType: (key: string) => void;
+  setExportTypes: (keys: string[]) => void;
 
   openInputSource: (rawPath: string, opts?: OpenInputOptions) => Promise<boolean>;
   handleDroppedPaths: (paths: string[]) => Promise<void>;
@@ -267,7 +308,7 @@ interface UnpackerState {
   refreshBrowser: () => Promise<void>;
   setupVenv: () => Promise<void>;
   runScan: () => Promise<void>;
-  runUnpack: (onlyBundleIds?: string[] | null) => Promise<void>;
+  runUnpack: (onlyBundleIds?: string[] | null, opts?: RunUnpackOptions) => Promise<void>;
   decodeAudioFiles: (
     relativePaths: string[],
     opts?: { sourceDir?: string; outputDir?: string; label?: string }
@@ -297,7 +338,7 @@ function enqueueBatchedLog(
 
 export const useUnpackerStore = create<UnpackerState>((set, get) => ({
   viewMode: 'welcome',
-  pendingFocusPanel: null,
+  pendingFocusPanels: [],
   autoScanOnSelect: true,
   windowMaximized: false,
   windowActive: true,
@@ -328,6 +369,9 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
   browserCategory: 'All',
   browserQuery: '',
   browserFiles: [],
+  bundleOutputs: [],
+  outputJumpTarget: null,
+  outputBundleScope: null,
 
   env: null,
   envLoading: false,
@@ -389,10 +433,15 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
   enterWorkbench: (focusPanel) =>
     set({
       viewMode: 'workbench',
-      pendingFocusPanel: focusPanel ?? null,
+      pendingFocusPanels: focusPanel ? [focusPanel] : [],
     }),
 
-  clearPendingFocusPanel: () => set({ pendingFocusPanel: null }),
+  focusPanels: (panelIds) =>
+    set({
+      pendingFocusPanels: panelIds,
+    }),
+
+  clearPendingFocusPanels: () => set({ pendingFocusPanels: [] }),
 
   showWelcome: () => set({ viewMode: 'welcome' }),
 
@@ -425,6 +474,9 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
         browserDir: ws.outputDir,
         browserFiles: [],
         browserCategories: {},
+        bundleOutputs: [],
+        outputJumpTarget: null,
+        outputBundleScope: null,
         selectedOutputFolder: null,
         selectedFile: null,
         scanResult: null,
@@ -442,7 +494,7 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
           },
         ],
         viewMode: 'workbench',
-        pendingFocusPanel: 'grid',
+        pendingFocusPanels: ['grid'],
       });
       get().patchSettings({
         lastWorkspaceDir: ws.rootDir,
@@ -510,6 +562,9 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
         browserDir: ws.outputDir,
         browserFiles: [],
         browserCategories: {},
+        bundleOutputs: [],
+        outputJumpTarget: null,
+        outputBundleScope: null,
         selectedOutputFolder: null,
         selectedFile: null,
         scanResult: null,
@@ -527,7 +582,7 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
           },
         ],
         viewMode: 'workbench',
-        pendingFocusPanel: pending || savedInput ? 'grid' : 'outputs',
+        pendingFocusPanels: [pending || savedInput ? 'grid' : 'outputs'],
       });
       schedulePersist(mergedSettings);
       toast.success(`已打开工作区「${ws.manifest.name}」`);
@@ -689,6 +744,9 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
       browserDir: '',
       browserFiles: [],
       browserCategories: {},
+      bundleOutputs: [],
+      outputJumpTarget: null,
+      outputBundleScope: null,
       selectedOutputFolder: null,
       selectedFile: null,
       scanResult: null,
@@ -762,7 +820,14 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
   },
 
   setBrowserDir: (dir) => {
-    set({ browserDir: dir, selectedFile: null, selectedOutputFolder: null });
+    set({
+      browserDir: dir,
+      selectedFile: null,
+      selectedOutputFolder: null,
+      bundleOutputs: [],
+      outputJumpTarget: null,
+      outputBundleScope: null,
+    });
     if (dir.trim()) get().refreshBrowser();
   },
 
@@ -776,7 +841,7 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
     get().refreshBrowser();
   },
 
-  selectBundleFolder: (folder) => set({ selectedBundleFolder: folder, pendingFocusPanel: 'grid' }),
+  selectBundleFolder: (folder) => set({ selectedBundleFolder: folder, pendingFocusPanels: ['grid'] }),
 
   selectBundle: (id) => set({ selectedBundleId: id, inspectorTarget: 'bundle' }),
 
@@ -792,8 +857,9 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
   selectOutputFolder: (folder) =>
     set({
       selectedOutputFolder: folder,
+      outputBundleScope: null,
       viewportMode: 'gallery',
-      pendingFocusPanel: 'viewport',
+      pendingFocusPanels: ['viewport'],
     }),
 
   selectFile: (file, openInSingleViewport = true) =>
@@ -801,10 +867,89 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
       selectedFile: file,
       inspectorTarget: 'file',
       viewportMode: openInSingleViewport ? 'single' : s.viewportMode,
-      ...(file && openInSingleViewport ? { pendingFocusPanel: 'viewport' } : {}),
+      ...(file && openInSingleViewport ? { pendingFocusPanels: ['viewport'] } : {}),
     })),
 
   setViewportMode: (mode) => set({ viewportMode: mode }),
+
+  jumpToBundleOutputs: async (bundle, opts = {}) => {
+    const state = get();
+    const targetOut = (state.outputDir || state.browserDir).trim();
+    if (targetOut && targetOut.toLowerCase() !== state.browserDir.trim().toLowerCase()) {
+      set({ browserDir: targetOut });
+      await get().refreshBrowser();
+    } else if (state.bundleOutputs.length === 0 && state.browserDir.trim()) {
+      await get().refreshBrowser();
+    }
+
+    const lookup = buildBundleOutputLookup(get().bundleOutputs);
+    const record = findBundleOutputRecord(bundle, lookup);
+    if (!record || record.exportedCount <= 0) {
+      toast.info(`「${bundle.fileName}」尚未在当前输出目录中导出文件`);
+      return;
+    }
+
+    // Clear active Output Tree filters so the jumped asset is guaranteed visible
+    if (get().browserCategory !== 'All' || get().browserQuery.trim() !== '') {
+      set({ browserCategory: 'All', browserQuery: '' });
+      await get().refreshBrowser();
+    }
+
+    const matched = matchBundleOutputFiles(record, get().browserFiles);
+    const primaryFile =
+      matched.find((f) => !f.name.toLowerCase().endsWith('.events.json')) ??
+      matched[0] ??
+      null;
+
+    let targetFolder: string | null = null;
+    if (matched.length === 1 && primaryFile) {
+      const idx = primaryFile.relativePath.lastIndexOf('/');
+      targetFolder = idx > 0 ? primaryFile.relativePath.slice(0, idx) : null;
+    } else {
+      targetFolder =
+        findCommonParentFolder(record.outputFiles) ??
+        record.outputDirs[0] ??
+        (primaryFile && primaryFile.relativePath.includes('/')
+          ? primaryFile.relativePath.slice(0, primaryFile.relativePath.lastIndexOf('/'))
+          : null);
+    }
+
+    const isSingleAsset = matched.length === 1 && primaryFile !== null;
+    set({
+      selectedBundleId: bundle.id,
+      outputJumpTarget: {
+        nonce: ++jumpSeq,
+        bundleId: bundle.id,
+        bundleName: bundle.fileName,
+        highlightPaths: record.outputFiles,
+        targetFolder,
+        targetFilePath: primaryFile?.relativePath ?? null,
+        exportedCount: record.exportedCount,
+      },
+      outputBundleScope: {
+        bundleId: bundle.id,
+        bundleName: bundle.fileName,
+        record,
+        filterOutputTree: Boolean(opts.scopeTreeOnly),
+      },
+      selectedOutputFolder: isSingleAsset ? null : targetFolder,
+      selectedFile: primaryFile,
+      inspectorTarget: primaryFile ? 'file' : 'bundle',
+      viewportMode: isSingleAsset ? 'single' : 'gallery',
+      pendingFocusPanels: ['outputs', 'viewport'],
+    });
+  },
+
+  setOutputBundleTreeFilter: (onlyBundle) =>
+    set((s) => ({
+      outputBundleScope: s.outputBundleScope ? { ...s.outputBundleScope, filterOutputTree: onlyBundle } : null,
+    })),
+
+  clearOutputBundleScope: () =>
+    set({
+      outputBundleScope: null,
+      outputJumpTarget: null,
+    }),
 
   renameSelectedFile: async (newFileName) => {
     const { browserDir, selectedFile } = get();
@@ -835,6 +980,10 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
     const cur = get().settings.exportTypes;
     const next = cur.includes(key) ? cur.filter((x) => x !== key) : [...cur, key];
     get().patchSettings({ exportTypes: next });
+  },
+
+  setExportTypes: (keys) => {
+    get().patchSettings({ exportTypes: [...keys] });
   },
 
   openInputSource: async (rawPath, opts = {}) => {
@@ -906,6 +1055,9 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
         ? {
             browserFiles: [],
             browserCategories: {},
+            bundleOutputs: [],
+            outputJumpTarget: null,
+            outputBundleScope: null,
             selectedOutputFolder: null,
             selectedFile: null,
           }
@@ -915,7 +1067,7 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
       selectedBundleId: null,
       checkedBundleIds: [],
       summary: null,
-      ...(opts.enterWorkbench !== false ? { viewMode: 'workbench' as const, pendingFocusPanel: 'grid' } : {}),
+      ...(opts.enterWorkbench !== false ? { viewMode: 'workbench' as const, pendingFocusPanels: ['grid'] } : {}),
     });
 
     const nextRecentWorkspaces = activeWs
@@ -1178,7 +1330,7 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
     const { browserDir, browserCategory, browserQuery } = get();
     if (!browserDir?.trim() || !bridge.isHosted) return;
     try {
-      const [cats, list] = await Promise.all([
+      const [cats, list, bundleIdx] = await Promise.all([
         bridge.call<Record<string, number>>('browser.categories', { outputDir: browserDir }),
         bridge.call<OutputFileItem[]>('browser.list', {
           outputDir: browserDir,
@@ -1186,8 +1338,15 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
           query: browserQuery,
           limit: 20000,
         }),
+        bridge
+          .call<BundleOutputIndex>('browser.bundleOutputs', { outputDir: browserDir })
+          .catch((): BundleOutputIndex => ({ schemaVersion: 1, updatedUtc: '', bundles: [] })),
       ]);
-      set({ browserCategories: cats, browserFiles: list });
+      set({
+        browserCategories: cats,
+        browserFiles: list,
+        bundleOutputs: Array.isArray(bundleIdx?.bundles) ? bundleIdx.bundles : [],
+      });
     } catch {
       // ignore when directory doesn't exist yet
     }
@@ -1226,7 +1385,7 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
     if (!input) return;
     set({
       scanning: true,
-      pendingFocusPanel: 'progress',
+      pendingFocusPanels: ['progress'],
       progress: {
         phase: 'discover',
         completed: 0,
@@ -1298,17 +1457,29 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
     }
   },
 
-  runUnpack: async (onlyBundleIds = null) => {
+  runUnpack: async (onlyBundleIds = null, opts = {}) => {
     const { inputPath, outputDir, settings, decryptPluginPath } = get();
     if (!inputPath.trim() || !outputDir.trim()) return;
-    set({ unpacking: true, summary: null, pendingFocusPanel: 'progress' });
-    get().appendLog('info', 'Unpack', `Starting unpack: ${inputPath} -> ${outputDir} (workers=${settings.maxWorkers})`);
+    const effectiveExportTypes =
+      opts.exportTypesOverride && opts.exportTypesOverride.length > 0
+        ? [...opts.exportTypesOverride]
+        : [...settings.exportTypes];
+    if (effectiveExportTypes.length === 0) {
+      toast.warning('请至少勾选一种导出资产类型（可在顶部工具栏「筛选」或右侧「配置」勾选）');
+      return;
+    }
+    set({ unpacking: true, summary: null, pendingFocusPanels: ['progress'] });
+    get().appendLog(
+      'info',
+      'Unpack',
+      `Starting unpack: ${inputPath} -> ${outputDir} (workers=${settings.maxWorkers}, types=[${effectiveExportTypes.join(', ')}])`
+    );
     try {
       const { workspace } = get();
       const rawSummary = await bridge.call<Partial<UnpackSummary>>('unpack.start', {
         inputPath: inputPath.trim(),
         outputDir: outputDir.trim(),
-        exportTypes: settings.exportTypes,
+        exportTypes: effectiveExportTypes,
         maxWorkers: settings.maxWorkers,
         pngCompressionLevel: settings.pngCompressionLevel,
         keepStrippedBundles: settings.keepStrippedBundles,
@@ -1343,10 +1514,11 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
         audioTracks: rawSummary?.audioTracks ?? [],
         missingExternalCabCount: rawSummary?.missingExternalCabCount ?? 0,
         missingCabSummary: rawSummary?.missingCabSummary ?? [],
+        exportTypesUsed: rawSummary?.exportTypesUsed ?? effectiveExportTypes,
       };
 
       set({ summary, browserDir: summary.outputDir, progress: null });
-      if (summary.outputDir) get().refreshBrowser();
+      if (summary.outputDir) await get().refreshBrowser();
 
       const totalExported = Object.values(summary.exportedCounts).reduce((a, b) => a + b, 0);
       if (summary.cancelled) {
@@ -1368,10 +1540,26 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
         );
         if (summary.errorCount > 0) {
           toast.warning(`解包完成，存在 ${summary.errorCount} 条错误（见问题诊断面板）`);
-        } else if (totalExported === 0 && (summary.missingExternalCabCount ?? 0) > 0) {
-          toast.warning('未导出任何文件：该包存在缺失的外部 CAB 链式依赖，请确认依赖包完整或查看输出日志');
         } else if (totalExported === 0) {
-          toast.info('解包完成，未匹配到可导出资产（请检查导出类型勾选或查看输出日志中的包内对象明细）');
+          const excluded = findExcludedObjectTypes(summary.allUnityObjectTypes, effectiveExportTypes);
+          if (excluded.length > 0) {
+            toast.warning(
+              `未导出任何文件：当前仅筛选 [${effectiveExportTypes.join(', ')}]，但包内包含 ${excluded.slice(0, 3).join('、')}`,
+              {
+                duration: 9000,
+                action: {
+                  label: '用全部类型重解',
+                  onClick: () => {
+                    void get().runUnpack(onlyBundleIds, { exportTypesOverride: [...ALL_EXPORT_TYPE_KEYS] });
+                  },
+                },
+              }
+            );
+          } else if ((summary.missingExternalCabCount ?? 0) > 0) {
+            toast.warning('未导出任何文件：该包存在缺失的外部 CAB 链式依赖，请确认依赖包完整或查看输出日志');
+          } else {
+            toast.info('解包完成，未匹配到可导出资产（请查看输出日志中的包内对象明细）');
+          }
         } else {
           toast.success(`解包完成：导出 ${totalExported} 个文件，0 错误`);
         }
@@ -1403,7 +1591,7 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
 
     set({
       decodingAudio: true,
-      pendingFocusPanel: 'progress',
+      pendingFocusPanels: ['progress'],
       progress: {
         phase: 'audio',
         completed: 0,

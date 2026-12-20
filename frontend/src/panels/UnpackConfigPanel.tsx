@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { Checkbox } from '@/components/ui/checkbox';
+import { EXPORT_TYPE_PRESETS } from '@/lib/bundleOutputs';
 import { ALL_EXPORT_TYPES, useUnpackerStore } from '@/store/useUnpackerStore';
 
 export function UnpackConfigPanel() {
@@ -12,22 +13,44 @@ export function UnpackConfigPanel() {
     unpacking,
     patchSettings,
     toggleExportType,
+    setExportTypes,
     setDecryptPluginPath,
   } = useUnpackerStore();
 
   const disabled = scanning || unpacking;
 
   return (
-    <div className="h-full scroller bg-card text-foreground divide-y divide-border text-[12px]">
-      <PropSection title="导出资产类型 (Exporters)">
+    <div className="h-full scroller-y bg-card text-foreground divide-y divide-border text-[12px]">
+      <PropSection title={`导出资产类型 (${settings.exportTypes.length}/${ALL_EXPORT_TYPES.length})`}>
+        <div className="flex flex-wrap items-center gap-1 border-b border-border/50 px-2.5 py-1.5 bg-secondary/25">
+          {EXPORT_TYPE_PRESETS.map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              disabled={disabled}
+              onClick={() => setExportTypes([...p.keys])}
+              className="h-5 rounded-xs border border-border bg-card px-1.5 text-[10.5px] text-foreground hover:bg-accent disabled:opacity-40 cursor-pointer"
+            >
+              {p.label}
+            </button>
+          ))}
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => setExportTypes([])}
+            className="h-5 rounded-xs border border-border bg-card px-1.5 text-[10.5px] text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40 cursor-pointer"
+          >
+            清空
+          </button>
+        </div>
         <div className="grid grid-cols-1 gap-y-1.5 px-2.5 py-2">
           {ALL_EXPORT_TYPES.map((t) => {
             const checked = settings.exportTypes.includes(t.key);
             return (
-              <label key={t.key} className="flex items-center gap-2 cursor-pointer select-none">
+              <label key={t.key} className="flex items-center gap-2 cursor-pointer select-none min-w-0">
                 <Checkbox checked={checked} onCheckedChange={() => toggleExportType(t.key)} disabled={disabled} />
                 <span className="truncate">{t.label}</span>
-                <span className="ml-auto ide-mono text-[10.5px] text-muted-foreground">{t.ext}</span>
+                <span className="ml-auto ide-mono text-[10.5px] text-muted-foreground shrink-0">{t.ext}</span>
               </label>
             );
           })}

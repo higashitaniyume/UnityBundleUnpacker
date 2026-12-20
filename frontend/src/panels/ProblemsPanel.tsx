@@ -28,7 +28,7 @@ export function ProblemsPanel() {
           </button>
         )}
       </div>
-      <div className="flex-1 scroller">
+      <div className="flex-1 scroller-y">
         {errors.length === 0 ? (
           <div className="p-4 text-[11.5px] text-muted-foreground">No problems detected in workspace.</div>
         ) : (

@@ -97,7 +97,7 @@ export function ModalDialog({
           <X className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
       </div>
-      <div className="flex-1 min-h-0 scroller p-4">{children}</div>
+      <div className="flex-1 min-h-0 min-w-0 scroller-y p-4">{children}</div>
     </dialog>
   );
 }

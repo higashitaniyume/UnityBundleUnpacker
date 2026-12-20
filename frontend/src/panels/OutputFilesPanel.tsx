@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
   AudioLines,
+  Box,
   ChevronDown,
   ChevronRight,
   ChevronsDownUp,
@@ -11,6 +12,7 @@ import {
   File,
   FileCode,
   Film,
+  Filter,
   Folder,
   FolderOpen,
   FolderTree,
@@ -20,6 +22,7 @@ import {
   Maximize2,
   Music,
   RefreshCw,
+  X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -31,6 +34,11 @@ import {
   ContextMenuTrigger,
 } from '@/components/ui/context-menu';
 import { bridge } from '@/lib/bridge';
+import {
+  collectAncestorFolders,
+  matchBundleOutputFiles,
+  normalizeRelKey,
+} from '@/lib/bundleOutputs';
 import {
   buildFileTree,
   collectAllFolderPaths,
@@ -48,6 +56,8 @@ export function OutputFilesPanel() {
     browserCategory,
     browserQuery,
     browserFiles,
+    outputJumpTarget,
+    outputBundleScope,
     selectedOutputFolder,
     selectedFile,
     scanning,
@@ -59,6 +69,8 @@ export function OutputFilesPanel() {
     setBrowserQuery,
     selectOutputFolder,
     selectFile,
+    setOutputBundleTreeFilter,
+    clearOutputBundleScope,
     refreshBrowser,
     decodeAudioFiles,
   } = useUnpackerStore();
@@ -72,22 +84,65 @@ export function OutputFilesPanel() {
 
   const [treeMode, setTreeMode] = useState(true);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  const [flashingPath, setFlashingPath] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const lastScrolledNonceRef = useRef<number>(0);
+
+  const displayedFiles = useMemo(() => {
+    if (outputBundleScope?.filterOutputTree) {
+      return matchBundleOutputFiles(outputBundleScope.record, browserFiles);
+    }
+    return browserFiles;
+  }, [browserFiles, outputBundleScope]);
+
+  const highlightedSet = useMemo(() => {
+    const paths = outputBundleScope?.record.outputFiles ?? outputJumpTarget?.highlightPaths ?? [];
+    return new Set(paths.map(normalizeRelKey));
+  }, [outputBundleScope, outputJumpTarget]);
 
   const treeRoot = useMemo(
-    () => buildFileTree(browserFiles, (f) => f.relativePath, (f) => f.sizeBytes),
-    [browserFiles]
+    () => buildFileTree(displayedFiles, (f) => f.relativePath, (f) => f.sizeBytes),
+    [displayedFiles]
   );
 
   useEffect(() => {
-    setExpanded(new Set(collectTopFolderPaths(treeRoot, 1)));
-  }, [browserDir, browserCategory, browserFiles.length]);
+    const base = new Set(collectTopFolderPaths(treeRoot, 1));
+    if (outputJumpTarget) {
+      const target = outputJumpTarget.targetFilePath ?? outputJumpTarget.targetFolder;
+      if (target) {
+        const isFolder = !outputJumpTarget.targetFilePath;
+        for (const anc of collectAncestorFolders(target, isFolder)) {
+          base.add(anc);
+        }
+      }
+    }
+    setExpanded(base);
+  }, [browserDir, browserCategory, displayedFiles.length, outputBundleScope?.filterOutputTree]);
 
-  const forceExpand = browserQuery.trim().length > 0;
+  // Expand ancestors whenever a fresh bundle -> output jump arrives
+  useEffect(() => {
+    if (!outputJumpTarget) return;
+    const target = outputJumpTarget.targetFilePath ?? outputJumpTarget.targetFolder;
+    if (!target) return;
+    const isFolder = !outputJumpTarget.targetFilePath;
+    const ancestors = collectAncestorFolders(target, isFolder);
+    if (outputJumpTarget.targetFolder) {
+      for (const anc of collectAncestorFolders(outputJumpTarget.targetFolder, true)) {
+        if (!ancestors.includes(anc)) ancestors.push(anc);
+      }
+    }
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      for (const a of ancestors) next.add(a);
+      return next;
+    });
+  }, [outputJumpTarget?.nonce]);
+
+  const forceExpand = browserQuery.trim().length > 0 || Boolean(outputBundleScope?.filterOutputTree);
 
   const visibleRows = useMemo(() => {
     if (!treeMode) {
-      return browserFiles.map((f) => ({
+      return displayedFiles.map((f) => ({
         kind: 'file' as const,
         path: f.relativePath,
         name: f.name,
@@ -97,7 +152,7 @@ export function OutputFilesPanel() {
       }));
     }
     return flattenVisibleTree(treeRoot, expanded, forceExpand);
-  }, [treeMode, browserFiles, treeRoot, expanded, forceExpand]);
+  }, [treeMode, displayedFiles, treeRoot, expanded, forceExpand]);
 
   const virtualizer = useVirtualizer({
     count: visibleRows.length,
@@ -105,6 +160,38 @@ export function OutputFilesPanel() {
     estimateSize: () => 24,
     overscan: 24,
   });
+
+  // Scroll the virtualized tree straight to the jumped file or folder & pulse highlight
+  useEffect(() => {
+    if (!outputJumpTarget || outputJumpTarget.nonce === lastScrolledNonceRef.current) return;
+    if (visibleRows.length === 0) return;
+
+    const wantFile = outputJumpTarget.targetFilePath ? normalizeRelKey(outputJumpTarget.targetFilePath) : null;
+    const wantFolder = outputJumpTarget.targetFolder ? normalizeRelKey(outputJumpTarget.targetFolder) : null;
+
+    let idx = -1;
+    if (wantFile) {
+      idx = visibleRows.findIndex((r) => r.kind === 'file' && normalizeRelKey(r.path) === wantFile);
+    }
+    if (idx < 0 && wantFolder) {
+      idx = visibleRows.findIndex((r) => r.kind === 'folder' && normalizeRelKey(r.path) === wantFolder);
+    }
+    if (idx < 0 && outputJumpTarget.highlightPaths.length > 0) {
+      const firstSet = new Set(outputJumpTarget.highlightPaths.map(normalizeRelKey));
+      idx = visibleRows.findIndex((r) => r.kind === 'file' && firstSet.has(normalizeRelKey(r.path)));
+    }
+
+    if (idx >= 0) {
+      lastScrolledNonceRef.current = outputJumpTarget.nonce;
+      const targetRow = visibleRows[idx];
+      setFlashingPath(normalizeRelKey(targetRow.path));
+      requestAnimationFrame(() => {
+        virtualizer.scrollToIndex(idx, { align: 'center' });
+      });
+      const timer = window.setTimeout(() => setFlashingPath(null), 1600);
+      return () => window.clearTimeout(timer);
+    }
+  }, [outputJumpTarget, visibleRows, virtualizer]);
 
   async function pickDir() {
     const r = await bridge.call<{ selected: boolean; path?: string }>('dialog.pickFolder', { title: '选择已解包输出目录' });
@@ -217,8 +304,44 @@ export function OutputFilesPanel() {
         </select>
       </div>
 
+      {/* Active Bundle Jump / Provenance Banner */}
+      {outputBundleScope && (
+        <div className="flex items-center justify-between gap-1.5 border-b border-emerald-500/35 bg-emerald-500/10 px-2 py-1 text-[11px] shrink-0">
+          <div className="flex items-center gap-1.5 min-w-0 flex-1 text-emerald-400">
+            <Box className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span className="truncate ide-mono" title={outputBundleScope.record.relativePath}>
+              {outputBundleScope.bundleName} ({outputBundleScope.record.exportedCount})
+            </span>
+          </div>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => setOutputBundleTreeFilter(!outputBundleScope.filterOutputTree)}
+              title={outputBundleScope.filterOutputTree ? '切回显示全部输出目录' : '仅显示此 Bundle 导出的文件'}
+              className={`inline-flex h-5 items-center gap-1 rounded-xs border px-1.5 text-[10.5px] cursor-pointer ${
+                outputBundleScope.filterOutputTree
+                  ? 'border-emerald-500/60 bg-emerald-500/25 text-emerald-300 font-medium'
+                  : 'border-border bg-card text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              <Filter className="h-2.5 w-2.5" aria-hidden="true" />
+              <span>{outputBundleScope.filterOutputTree ? '仅此包' : '筛选'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => clearOutputBundleScope()}
+              aria-label="清除来源定位"
+              title="清除来源定位"
+              className="inline-flex h-5 w-5 items-center justify-center rounded-xs text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
+            >
+              <X className="h-3 w-3" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Root Gallery trigger */}
-      {browserFiles.length > 0 && treeMode && (
+      {displayedFiles.length > 0 && treeMode && (
         <button
           type="button"
           onClick={() => selectOutputFolder(null)}
@@ -227,11 +350,11 @@ export function OutputFilesPanel() {
           }`}
         >
           <span className="truncate ide-mono">/ 全部输出（点目录在中间缩略图预览）</span>
-          <span className="ide-mono text-[10.5px] opacity-80">{browserFiles.length}</span>
+          <span className="ide-mono text-[10.5px] opacity-80">{displayedFiles.length}</span>
         </button>
       )}
 
-      <div ref={scrollRef} className="flex-1 scroller" role="tree" aria-label="输出文件树">
+      <div ref={scrollRef} className="flex-1 scroller-y" role="tree" aria-label="输出文件树">
         {visibleRows.length === 0 ? (
           <div className="p-6 text-center text-[11.5px] text-muted-foreground">
             {browserDir ? '当前过滤条件下无文件' : '执行解包，或点右上角图标打开已解包目录'}
@@ -244,7 +367,8 @@ export function OutputFilesPanel() {
 
               if (row.kind === 'folder') {
                 const activeFolder = selectedOutputFolder === row.path;
-                const folderWwise = browserFiles
+                const isFlashingFolder = flashingPath === normalizeRelKey(row.path);
+                const folderWwise = displayedFiles
                   .filter((f) => isWwiseAudioExt(f.extension) && folderContainsPath(row.path, f.relativePath))
                   .map((f) => f.relativePath);
                 const fullFolderPath = browserDir ? joinWindowsPath(browserDir, row.path) : row.path;
@@ -265,6 +389,8 @@ export function OutputFilesPanel() {
                           paddingLeft: indentPx,
                         }}
                         className={`flex items-center gap-1 pr-2 text-[11.5px] select-none ${
+                          isFlashingFolder ? 'ide-jump-highlight ' : ''
+                        }${
                           activeFolder ? 'bg-primary/25 text-foreground' : 'hover:bg-accent text-foreground/90'
                         }`}
                       >
@@ -347,11 +473,14 @@ export function OutputFilesPanel() {
               const f = row.item;
               const [stem, ext] = splitFileName(f.name);
               const active = selectedFile?.relativePath === f.relativePath;
+              const normFileKey = normalizeRelKey(f.relativePath);
+              const isBundleMatch = highlightedSet.has(normFileKey);
+              const isFlashingFile = flashingPath === normFileKey;
               const isWwise = isWwiseAudioExt(f.extension);
               const fullFilePath = browserDir ? joinWindowsPath(browserDir, f.relativePath) : f.relativePath;
               const parentDir = f.relativePath.includes('/') ? f.relativePath.slice(0, f.relativePath.lastIndexOf('/')) : '';
               const siblingWwise = isWwise
-                ? browserFiles
+                ? displayedFiles
                     .filter((x) => {
                       if (!isWwiseAudioExt(x.extension)) return false;
                       const p = x.relativePath.includes('/') ? x.relativePath.slice(0, x.relativePath.lastIndexOf('/')) : '';
@@ -378,7 +507,13 @@ export function OutputFilesPanel() {
                         paddingLeft: indentPx + (treeMode ? 16 : 0),
                       }}
                       className={`flex items-center gap-1.5 pr-2 text-left text-[11.5px] cursor-pointer min-w-0 ${
-                        active ? 'bg-primary/25 text-foreground' : 'hover:bg-accent text-foreground/90'
+                        isFlashingFile ? 'ide-jump-highlight ' : ''
+                      }${
+                        active
+                          ? 'bg-primary/25 text-foreground'
+                          : isBundleMatch
+                            ? 'bg-emerald-500/10 hover:bg-accent text-foreground'
+                            : 'hover:bg-accent text-foreground/90'
                       }`}
                     >
                       {iconFor(f.previewKind, f.extension)}
@@ -386,6 +521,12 @@ export function OutputFilesPanel() {
                         <span>{stem}</span>
                         {ext}
                       </span>
+                      {isBundleMatch && (
+                        <span
+                          title={`来自定位的 Bundle (${outputBundleScope?.bundleName ?? ''})`}
+                          className="h-1.5 w-1.5 rounded-full bg-emerald-400 shrink-0"
+                        />
+                      )}
                       <span className="ide-mono text-[10px] text-muted-foreground shrink-0 tabular-nums">
                         {formatBytes(f.sizeBytes)}
                       </span>

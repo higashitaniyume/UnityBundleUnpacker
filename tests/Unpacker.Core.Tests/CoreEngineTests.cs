@@ -413,4 +413,117 @@ public class CoreEngineTests
             if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
         }
     }
+
+    [Fact]
+    public void BundleOutputIndexStore_MergesIncrementally_PreservesPriorOutputs_AndUpdatesRenamesAndWwise()
+    {
+        string outDir = Path.Combine(Path.GetTempPath(), $"ubu_prov_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(Path.Combine(outDir, "Sprite", "hero"));
+        Directory.CreateDirectory(Path.Combine(outDir, "Audio", "WwiseSoundBanks"));
+        Directory.CreateDirectory(Path.Combine(outDir, "Audio", "Decoded", "BGM_Home"));
+
+        try
+        {
+            string sprite1 = Path.Combine(outDir, "Sprite", "hero", "a.png");
+            string bnk1 = Path.Combine(outDir, "Audio", "WwiseSoundBanks", "BGM_Home.bnk");
+            string wav1 = Path.Combine(outDir, "Audio", "Decoded", "BGM_Home", "BGM_Home_01.wav");
+            File.WriteAllBytes(sprite1, [137, 80, 78, 71]);
+            File.WriteAllBytes(bnk1, Encoding.ASCII.GetBytes("BKHD"));
+            File.WriteAllBytes(wav1, Encoding.ASCII.GetBytes("RIFF"));
+
+            // 1. Initial merge for two bundles
+            BundleOutputIndexStore.MergeAndSave(outDir,
+            [
+                new BundleOutputRecord(
+                    BundleId: "b1",
+                    SourcePath: @"C:\Game\AssetBundles\hero.bundle",
+                    RelativePath: "hero.bundle",
+                    BundleName: "hero.bundle",
+                    LastUnpackedUtc: "2026-12-20T07:00:00Z",
+                    ExportTypesUsed: ["Sprite"],
+                    ExportedCount: 1,
+                    ExportedCounts: new() { ["Sprite(.png)"] = 1 },
+                    ObjectTypes: new() { ["Sprite"] = 1 },
+                    OutputDirs: ["Sprite/hero"],
+                    OutputFiles: ["Sprite/hero/a.png"]
+                ),
+                new BundleOutputRecord(
+                    BundleId: "b2",
+                    SourcePath: @"C:\Game\AssetBundles\bgm.bundle",
+                    RelativePath: "bgm.bundle",
+                    BundleName: "bgm.bundle",
+                    LastUnpackedUtc: "2026-12-20T07:00:00Z",
+                    ExportTypesUsed: ["Audio"],
+                    ExportedCount: 1,
+                    ExportedCounts: new() { ["WwiseSoundBank(.bnk)"] = 1 },
+                    ObjectTypes: new() { ["MonoBehaviour"] = 1 },
+                    OutputDirs: ["Audio/WwiseSoundBanks"],
+                    OutputFiles: ["Audio/WwiseSoundBanks/BGM_Home.bnk"]
+                )
+            ]);
+
+            // 2. OutputAssetBrowser hides internal bundle_outputs.json
+            var listed = OutputAssetBrowser.ListFiles(outDir);
+            Assert.DoesNotContain(listed, f => f.Name.Equals(BundleOutputIndexStore.IndexFileName, StringComparison.OrdinalIgnoreCase));
+
+            // 3. Re-running b1 with Audio-only filter (0 exports) from parent folder (different RelativePath, same SourcePath)
+            //    must match by SourcePath and preserve its live Sprite output.
+            BundleOutputIndexStore.MergeAndSave(outDir,
+            [
+                new BundleOutputRecord(
+                    BundleId: "b1_parent",
+                    SourcePath: @"C:\Game\AssetBundles\hero.bundle",
+                    RelativePath: "AssetBundles/hero.bundle",
+                    BundleName: "hero.bundle",
+                    LastUnpackedUtc: "2026-12-20T07:05:00Z",
+                    ExportTypesUsed: ["Audio"],
+                    ExportedCount: 0,
+                    ExportedCounts: new(),
+                    ObjectTypes: new() { ["Sprite"] = 1 },
+                    OutputDirs: [],
+                    OutputFiles: []
+                )
+            ]);
+
+            // 4. Attach decoded Wwise WAV track to b2
+            BundleOutputIndexStore.AttachDecodedWwiseTracks(outDir,
+            [
+                new AudioTrackManifestEntry(
+                    SourceBankOrFile: bnk1,
+                    WemId: 1001,
+                    EventNames: ["Play_Home"],
+                    OutputRelativePath: "Audio/Decoded/BGM_Home/BGM_Home_01.wav",
+                    OutputBytes: 4,
+                    Success: true,
+                    SampleRate: "48000",
+                    Channels: "2",
+                    Encoding: "Vorbis",
+                    Duration: "10s",
+                    Error: null
+                )
+            ]);
+
+            // 5. Rename sprite on disk and update index
+            string spriteRenamed = Path.Combine(outDir, "Sprite", "hero", "hero_main.png");
+            File.Move(sprite1, spriteRenamed);
+            BundleOutputIndexStore.UpdateRenamedFile(outDir, "Sprite/hero/a.png", "Sprite/hero/hero_main.png");
+
+            var verified = BundleOutputIndexStore.Load(outDir, verifyExistsOnDisk: true);
+            Assert.Equal(2, verified.Bundles.Count);
+
+            var rec1 = verified.Bundles.Single(r => r.BundleName == "hero.bundle");
+            Assert.Equal(1, rec1.ExportedCount);
+            Assert.Contains("Sprite/hero/hero_main.png", rec1.OutputFiles);
+
+            var rec2 = verified.Bundles.Single(r => r.BundleName == "bgm.bundle");
+            Assert.Equal(2, rec2.ExportedCount);
+            Assert.Contains("Audio/WwiseSoundBanks/BGM_Home.bnk", rec2.OutputFiles);
+            Assert.Contains("Audio/Decoded/BGM_Home/BGM_Home_01.wav", rec2.OutputFiles);
+            Assert.Contains("Audio/Decoded/BGM_Home", rec2.OutputDirs);
+        }
+        finally
+        {
+            if (Directory.Exists(outDir)) Directory.Delete(outDir, recursive: true);
+        }
+    }
 }

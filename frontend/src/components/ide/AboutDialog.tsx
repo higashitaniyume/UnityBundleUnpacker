@@ -120,7 +120,7 @@ export function AboutDialog({ open, onClose }: AboutDialogProps) {
             </button>
             {showNotices && (
               <pre
-                className="m-0 max-h-44 scroller p-2.5 ide-mono text-[10.5px] leading-snug text-foreground/85 whitespace-pre-wrap break-words select-text border-t border-border"
+                className="m-0 max-h-44 scroller-y p-2.5 ide-mono text-[10.5px] leading-snug text-foreground/85 whitespace-pre-wrap break-words select-text border-t border-border"
                 style={{ backgroundColor: 'var(--ide-bg)' }}
               >
                 {info.thirdPartyNotices}
@@ -194,7 +194,7 @@ function InfoRow({ label, value }: { label: string; value: string }) {
   return (
     <div className="flex items-start justify-between gap-3 px-2.5 py-1.5 text-[11.5px]">
       <span className="text-muted-foreground shrink-0">{label}</span>
-      <span className="ide-mono text-right text-foreground break-all select-text">{value}</span>
+      <span className="min-w-0 flex-1 ide-mono text-right text-foreground break-all select-text">{value}</span>
     </div>
   );
 }

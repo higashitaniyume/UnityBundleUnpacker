@@ -262,8 +262,8 @@ export function App() {
     closeWorkspaceDialog,
     saveActiveWorkspaceNow,
     setAboutDialogOpen,
-    pendingFocusPanel,
-    clearPendingFocusPanel,
+    pendingFocusPanels,
+    clearPendingFocusPanels,
     enterWorkbench,
     settings,
     bootstrap,
@@ -525,11 +525,13 @@ export function App() {
   );
 
   useEffect(() => {
-    if (viewMode === 'workbench' && pendingFocusPanel && dockApiRef.current) {
-      focusOrOpenPanel(pendingFocusPanel);
-      clearPendingFocusPanel();
+    if (viewMode === 'workbench' && pendingFocusPanels.length > 0 && dockApiRef.current) {
+      for (const id of pendingFocusPanels) {
+        focusOrOpenPanel(id);
+      }
+      clearPendingFocusPanels();
     }
-  }, [viewMode, pendingFocusPanel, focusOrOpenPanel, clearPendingFocusPanel]);
+  }, [viewMode, pendingFocusPanels, focusOrOpenPanel, clearPendingFocusPanels]);
 
   const rightHeaderActions = useMemo(
     () =>
@@ -612,11 +614,13 @@ export function App() {
       applyIdeLayoutPreset(api, 'standard');
     }
 
-    const pending = useUnpackerStore.getState().pendingFocusPanel;
-    if (pending) {
-      const target = api.getPanel(pending);
-      if (target) target.api.setActive();
-      useUnpackerStore.getState().clearPendingFocusPanel();
+    const pending = useUnpackerStore.getState().pendingFocusPanels;
+    if (pending.length > 0) {
+      for (const id of pending) {
+        const target = api.getPanel(id);
+        if (target) target.api.setActive();
+      }
+      useUnpackerStore.getState().clearPendingFocusPanels();
     }
 
     api.onDidLayoutChange(() => {

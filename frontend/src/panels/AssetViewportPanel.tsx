@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
   AudioLines,
+  Box,
   Copy,
   ExternalLink,
   File,
@@ -28,6 +29,7 @@ import {
   ContextMenuTrigger,
 } from '@/components/ui/context-menu';
 import { bridge, previewUrl, type OutputFileItem } from '@/lib/bridge';
+import { matchBundleOutputFiles } from '@/lib/bundleOutputs';
 import { folderContainsPath } from '@/lib/fileTree';
 import { formatBytes, isWwiseAudioExt, joinWindowsPath, splitFileName } from '@/lib/utils';
 import { useUnpackerStore } from '@/store/useUnpackerStore';
@@ -37,6 +39,7 @@ export function AssetViewportPanel() {
     selectedFile,
     browserDir,
     browserFiles,
+    outputBundleScope,
     selectedOutputFolder,
     viewportMode,
     scanning,
@@ -45,6 +48,7 @@ export function AssetViewportPanel() {
     env,
     selectFile,
     selectOutputFolder,
+    clearOutputBundleScope,
     setViewportMode,
     decodeAudioFiles,
   } = useUnpackerStore();
@@ -87,9 +91,12 @@ export function AssetViewportPanel() {
   }, [viewportMode]);
 
   const galleryFiles = useMemo(() => {
+    if (outputBundleScope) {
+      return matchBundleOutputFiles(outputBundleScope.record, browserFiles);
+    }
     if (!selectedOutputFolder) return browserFiles;
     return browserFiles.filter((f) => folderContainsPath(selectedOutputFolder, f.relativePath));
-  }, [browserFiles, selectedOutputFolder]);
+  }, [browserFiles, outputBundleScope, selectedOutputFolder]);
 
   const galleryWwisePaths = useMemo(
     () => galleryFiles.filter((f) => isWwiseAudioExt(f.extension)).map((f) => f.relativePath),
@@ -145,7 +152,22 @@ export function AssetViewportPanel() {
           </div>
 
           {viewportMode === 'gallery' ? (
-            selectedOutputFolder ? (
+            outputBundleScope ? (
+              <span className="inline-flex h-5 items-center gap-1 rounded-xs border border-emerald-500/45 bg-emerald-500/15 px-1.5 ide-mono text-[11px] text-emerald-300 truncate">
+                <Box className="h-3 w-3 shrink-0 text-emerald-400" aria-hidden="true" />
+                <span className="truncate" title={outputBundleScope.record.relativePath}>
+                  来源: {outputBundleScope.bundleName} ({galleryFiles.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => clearOutputBundleScope()}
+                  aria-label="清除 Bundle 筛选"
+                  className="hover:text-foreground cursor-pointer"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </span>
+            ) : selectedOutputFolder ? (
               <span className="inline-flex h-5 items-center gap-1 rounded-xs border border-primary/40 bg-primary/15 px-1.5 ide-mono text-[11px] text-foreground truncate">
                 <Folder className="h-3 w-3 shrink-0 text-amber-500" aria-hidden="true" />
                 <span className="truncate">{selectedOutputFolder}</span>
@@ -282,7 +304,7 @@ export function AssetViewportPanel() {
 
       {/* Main Rendering Body */}
       {viewportMode === 'gallery' ? (
-        <div ref={galleryRef} className="flex-1 min-h-0 scroller p-2">
+        <div ref={galleryRef} className="flex-1 min-h-0 scroller-y p-2">
           {galleryFiles.length === 0 ? (
             <div className="flex h-full items-center justify-center text-[12px] text-muted-foreground">
               当前输出目录下没有可展示的资源文件
@@ -382,7 +404,7 @@ export function AssetViewportPanel() {
           )}
           {selectedFile?.previewKind === 'text' && (
             <pre
-              className="w-full h-full m-0 p-2.5 ide-mono scroller whitespace-pre-wrap break-words select-text border border-border/60 rounded-xs"
+              className="w-full h-full m-0 p-2.5 ide-mono scroller-y whitespace-pre-wrap break-words select-text border border-border/60 rounded-xs"
               style={{ backgroundColor: 'var(--ide-bg)' }}
             >
               {textData?.text ?? 'Loading...'}

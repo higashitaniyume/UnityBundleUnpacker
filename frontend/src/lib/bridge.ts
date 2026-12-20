@@ -268,6 +268,7 @@ export interface UnpackSummary {
   audioTracks: AudioTrackManifestEntry[];
   missingExternalCabCount?: number;
   missingCabSummary?: string[] | null;
+  exportTypesUsed?: string[] | null;
 }
 
 export interface PythonCandidate {
@@ -313,6 +314,27 @@ export interface OutputFileItem {
   extension: string;
   sizeBytes: number;
   previewKind: 'image' | 'audio' | 'video' | 'text' | 'binary';
+}
+
+export interface BundleOutputRecord {
+  bundleId: string;
+  sourcePath: string;
+  relativePath: string;
+  bundleName: string;
+  lastUnpackedUtc: string;
+  exportTypesUsed: string[];
+  exportedCount: number;
+  exportedCounts: Record<string, number>;
+  objectTypes: Record<string, number>;
+  outputDirs: string[];
+  outputFiles: string[];
+  outputFilesTruncated: boolean;
+}
+
+export interface BundleOutputIndex {
+  schemaVersion: number;
+  updatedUtc: string;
+  bundles: BundleOutputRecord[];
 }
 
 declare global {

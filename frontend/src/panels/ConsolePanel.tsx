@@ -106,16 +106,16 @@ export function ConsolePanel() {
         </div>
       </div>
 
-      <div className="flex-1 scroller px-2.5 py-1.5 ide-mono text-[11.5px] leading-relaxed select-text">
+      <div className="flex-1 scroller-y px-2.5 py-1.5 ide-mono text-[11.5px] leading-relaxed select-text">
         {filteredLogs.length === 0 ? (
           <div className="text-muted-foreground opacity-75">暂无匹配的日志记录</div>
         ) : (
           filteredLogs.map((log) => (
-            <div key={log.id} className="flex gap-2">
+            <div key={log.id} className="flex gap-2 min-w-0">
               <span className="text-muted-foreground shrink-0">[{log.time}]</span>
               <span className="text-sky-400 shrink-0">[{log.source}]</span>
               <span
-                className={
+                className={`min-w-0 flex-1 break-words [overflow-wrap:anywhere] ${
                   log.level === 'err'
                     ? 'text-red-400'
                     : log.level === 'warn'
@@ -123,7 +123,7 @@ export function ConsolePanel() {
                       : log.level === 'ok'
                         ? 'text-emerald-400'
                         : 'text-foreground/90'
-                }
+                }`}
               >
                 {log.message}
               </span>

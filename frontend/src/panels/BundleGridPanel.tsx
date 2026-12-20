@@ -8,7 +8,21 @@ import {
   type SortingState,
 } from '@tanstack/react-table';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { AlertTriangle, ArrowUpDown, CheckSquare, Copy, Folder, FolderOpen, FolderSearch, Play, Square, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowUpDown,
+  ArrowUpRight,
+  CheckCircle2,
+  CheckSquare,
+  Copy,
+  Filter,
+  Folder,
+  FolderOpen,
+  FolderSearch,
+  Play,
+  Square,
+  X,
+} from 'lucide-react';
 import { toast } from 'sonner';
 import {
   ContextMenu,
@@ -19,6 +33,14 @@ import {
   ContextMenuTrigger,
 } from '@/components/ui/context-menu';
 import { bridge, type BundleFileEntry } from '@/lib/bridge';
+import {
+  ALL_EXPORT_TYPE_KEYS,
+  buildBundleOutputLookup,
+  findBundleOutputRecord,
+  findExcludedObjectTypes,
+  formatExportFilterSummary,
+  isPartialExportFilter,
+} from '@/lib/bundleOutputs';
 import { folderContainsPath } from '@/lib/fileTree';
 import { formatBytes } from '@/lib/utils';
 import { useUnpackerStore } from '@/store/useUnpackerStore';
@@ -27,6 +49,8 @@ export function BundleGridPanel() {
   const {
     scanResult,
     inputMeta,
+    bundleOutputs,
+    settings,
     selectedBundleFolder,
     selectedBundleId,
     checkedBundleIds,
@@ -41,18 +65,32 @@ export function BundleGridPanel() {
     setCheckedBundles,
     openInputSource,
     runUnpack,
+    jumpToBundleOutputs,
   } = useUnpackerStore();
 
   const isBusy = scanning || unpacking || decodingAudio;
+  const partialFilter = isPartialExportFilter(settings.exportTypes);
+  const filterSummary = formatExportFilterSummary(settings.exportTypes);
 
   function copyVal(label: string, val: string) {
     navigator.clipboard?.writeText(val).then(() => toast.success(`已复制${label}`));
   }
 
   const [query, setQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'unpacked' | 'pending'>('all');
   const [sorting, setSorting] = useState<SortingState>([{ id: 'fileSize', desc: true }]);
 
   const checkedSet = useMemo(() => new Set(checkedBundleIds), [checkedBundleIds]);
+  const outputLookup = useMemo(() => buildBundleOutputLookup(bundleOutputs), [bundleOutputs]);
+
+  const unpackedCountTotal = useMemo(() => {
+    let count = 0;
+    for (const b of scanResult?.bundles ?? []) {
+      const rec = findBundleOutputRecord(b, outputLookup);
+      if (rec && rec.exportedCount > 0) count++;
+    }
+    return count;
+  }, [scanResult, outputLookup]);
 
   const data = useMemo(() => {
     const list = scanResult?.bundles ?? [];
@@ -61,6 +99,12 @@ export function BundleGridPanel() {
       if (selectedBundleFolder && !folderContainsPath(selectedBundleFolder, b.relativePath)) {
         return false;
       }
+      if (statusFilter !== 'all') {
+        const rec = findBundleOutputRecord(b, outputLookup);
+        const isUnpacked = Boolean(rec && rec.exportedCount > 0);
+        if (statusFilter === 'unpacked' && !isUnpacked) return false;
+        if (statusFilter === 'pending' && isUnpacked) return false;
+      }
       if (!q) return true;
       return (
         b.relativePath.toLowerCase().includes(q) ||
@@ -68,7 +112,7 @@ export function BundleGridPanel() {
         b.cabNames.some((c) => c.toLowerCase().includes(q))
       );
     });
-  }, [scanResult, selectedBundleFolder, query]);
+  }, [scanResult, selectedBundleFolder, statusFilter, outputLookup, query]);
 
   const allVisibleChecked = data.length > 0 && data.every((b) => checkedSet.has(b.id));
 
@@ -108,12 +152,63 @@ export function BundleGridPanel() {
       {
         accessorKey: 'relativePath',
         header: '相对路径 (Path)',
-        size: 260,
+        size: 250,
         cell: (i) => (
           <span className="ide-mono truncate block" title={i.getValue<string>()}>
             {i.getValue<string>()}
           </span>
         ),
+      },
+      {
+        id: 'unpackStatus',
+        accessorFn: (r) => {
+          const rec = findBundleOutputRecord(r, outputLookup);
+          if (!rec) return -1;
+          return rec.exportedCount;
+        },
+        header: '状态',
+        size: 106,
+        cell: ({ row }) => {
+          const b = row.original;
+          const rec = findBundleOutputRecord(b, outputLookup);
+          if (rec && rec.exportedCount > 0) {
+            const breakdown = Object.entries(rec.exportedCounts ?? {})
+              .slice(0, 4)
+              .map(([k, v]) => `${k}×${v}`)
+              .join(', ');
+            return (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void jumpToBundleOutputs(b);
+                }}
+                title={`已导出 ${rec.exportedCount} 个资源${breakdown ? ` (${breakdown})` : ''} · 点击跳转到输出树对应资源`}
+                className="inline-flex h-5 max-w-full items-center gap-1 rounded-xs border border-emerald-500/45 bg-emerald-500/15 px-1.5 ide-mono text-[10.5px] font-medium text-emerald-400 hover:bg-emerald-500/28 hover:text-emerald-300 cursor-pointer"
+              >
+                <CheckCircle2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span className="tabular-nums truncate">已解包 {rec.exportedCount}</span>
+                <ArrowUpRight className="h-2.5 w-2.5 shrink-0 opacity-80" aria-hidden="true" />
+              </button>
+            );
+          }
+          if (rec && rec.exportedCount === 0) {
+            const excluded = findExcludedObjectTypes(rec.objectTypes ?? {}, rec.exportTypesUsed ?? []);
+            const tip =
+              excluded.length > 0
+                ? `上次按 [${(rec.exportTypesUsed ?? []).join(', ')}] 筛选导出 0 文件；包内包含 ${excluded.slice(0, 4).join('、')}（点击右键可解包全部资源）`
+                : '上次处理导出 0 个匹配资产';
+            return (
+              <span
+                title={tip}
+                className="inline-flex h-5 items-center rounded-xs border border-amber-500/35 bg-amber-500/10 px-1.5 ide-mono text-[10px] text-amber-400"
+              >
+                {excluded.length > 0 ? '已过滤' : '无输出'}
+              </span>
+            );
+          }
+          return <span className="ide-mono text-muted-foreground/60">-</span>;
+        },
       },
       {
         accessorKey: 'fileSize',
@@ -175,7 +270,7 @@ export function BundleGridPanel() {
         ),
       },
     ],
-    [allVisibleChecked, checkedBundleIds, checkedSet, data, setCheckedBundles, toggleCheckedBundle]
+    [allVisibleChecked, checkedBundleIds, checkedSet, data, outputLookup, jumpToBundleOutputs, setCheckedBundles, toggleCheckedBundle]
   );
 
   const table = useReactTable({
@@ -203,11 +298,35 @@ export function BundleGridPanel() {
         <div className="flex items-center gap-1.5 min-w-0">
           <input
             aria-label="表内过滤"
-            className="h-6 w-60 rounded-xs border border-border bg-muted px-2 text-[11.5px]"
+            className="h-6 w-56 rounded-xs border border-border bg-muted px-2 text-[11.5px]"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="表内搜索路径 / CAB / Key..."
           />
+          {scanResult && (
+            <div className="inline-flex h-6 items-center rounded-xs border border-border bg-card p-0.5 text-[10.5px] shrink-0">
+              {(
+                [
+                  { id: 'all', label: '全部' },
+                  { id: 'unpacked', label: `已解包 (${unpackedCountTotal})` },
+                  { id: 'pending', label: '未解包' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setStatusFilter(opt.id)}
+                  className={`h-5 rounded-xs px-1.5 cursor-pointer ${
+                    statusFilter === opt.id
+                      ? 'bg-primary text-primary-foreground font-medium'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          )}
           {selectedBundleFolder && (
             <span className="inline-flex h-6 items-center gap-1 rounded-xs border border-primary/40 bg-primary/15 px-2 ide-mono text-[11px] text-foreground max-w-[260px]">
               <Folder className="h-3 w-3 shrink-0 text-amber-500" aria-hidden="true" />
@@ -226,8 +345,9 @@ export function BundleGridPanel() {
             <button
               type="button"
               disabled={isBusy || !outputDir.trim() || !env?.readyToUnpack}
-              onClick={() => runUnpack(checkedBundleIds)}
+              onClick={() => runUnpack(checkedBundleIds, { exportTypesOverride: [...ALL_EXPORT_TYPE_KEYS] })}
               className="inline-flex h-6 items-center gap-1 rounded-xs bg-primary px-2 text-[11px] font-medium text-primary-foreground hover:opacity-90 disabled:opacity-40 cursor-pointer shrink-0"
+              title="解包已勾选 Bundle 的全部类型资产"
             >
               <Play className="h-2.5 w-2.5 fill-current" aria-hidden="true" />
               <span>解包所选 ({checkedBundleIds.length})</span>
@@ -273,7 +393,7 @@ export function BundleGridPanel() {
       )}
 
       <div ref={scrollRef} className="flex-1 scroller">
-        <div className="sticky top-0 z-10 flex items-center border-b border-border bg-secondary text-[11px] font-semibold text-muted-foreground">
+        <div className="sticky top-0 z-10 flex min-w-[760px] items-center border-b border-border bg-secondary text-[11px] font-semibold text-muted-foreground">
           {table.getHeaderGroups().map((hg) =>
             hg.headers.map((header) => {
               const canSort = header.column.getCanSort();
@@ -315,12 +435,14 @@ export function BundleGridPanel() {
               : '将文件夹、单个 Bundle 或 ZIP 拖入窗口任意位置，或点击工具栏「目录 / 单文件 / ZIP」开始扫描。'}
           </div>
         ) : (
-          <div style={{ height: virtualizer.getTotalSize(), position: 'relative' }}>
+          <div className="min-w-[760px]" style={{ height: virtualizer.getTotalSize(), position: 'relative' }}>
             {virtualizer.getVirtualItems().map((vr) => {
               const row = rows[vr.index];
               const b = row.original;
               const selected = b.id === selectedBundleId;
               const isChecked = checkedSet.has(b.id);
+              const outRec = findBundleOutputRecord(b, outputLookup);
+              const hasOutputs = Boolean(outRec && outRec.exportedCount > 0);
               return (
                 <ContextMenu key={row.id}>
                   <ContextMenuTrigger asChild>
@@ -356,20 +478,38 @@ export function BundleGridPanel() {
                   <ContextMenuContent>
                     <ContextMenuLabel>{b.fileName}</ContextMenuLabel>
                     <ContextMenuSeparator />
+                    {hasOutputs && (
+                      <>
+                        <ContextMenuItem onSelect={() => void jumpToBundleOutputs(b)}>
+                          <ArrowUpRight className="h-3.5 w-3.5 text-emerald-400" />
+                          <span>跳转到输出树对应资源 ({outRec!.exportedCount})</span>
+                        </ContextMenuItem>
+                        <ContextMenuSeparator />
+                      </>
+                    )}
                     <ContextMenuItem
                       disabled={isBusy || !outputDir.trim() || !env?.readyToUnpack}
-                      onSelect={() => runUnpack([b.id])}
+                      onSelect={() => runUnpack([b.id], { exportTypesOverride: [...ALL_EXPORT_TYPE_KEYS] })}
                     >
                       <Play className="h-3.5 w-3.5 text-sky-400" />
-                      <span>立即单包解包</span>
+                      <span>立即解包全部资源</span>
                     </ContextMenuItem>
+                    {partialFilter && settings.exportTypes.length > 0 && (
+                      <ContextMenuItem
+                        disabled={isBusy || !outputDir.trim() || !env?.readyToUnpack}
+                        onSelect={() => runUnpack([b.id])}
+                      >
+                        <Filter className="h-3.5 w-3.5 text-amber-400" />
+                        <span>仅按当前筛选解包 ({filterSummary})</span>
+                      </ContextMenuItem>
+                    )}
                     {checkedBundleIds.length > 0 && (
                       <ContextMenuItem
                         disabled={isBusy || !outputDir.trim() || !env?.readyToUnpack}
-                        onSelect={() => runUnpack(checkedBundleIds)}
+                        onSelect={() => runUnpack(checkedBundleIds, { exportTypesOverride: [...ALL_EXPORT_TYPE_KEYS] })}
                       >
                         <Play className="h-3.5 w-3.5 text-emerald-400" />
-                        <span>解包已勾选 Bundle ({checkedBundleIds.length})</span>
+                        <span>解包已勾选 Bundle 全部资源 ({checkedBundleIds.length})</span>
                       </ContextMenuItem>
                     )}
                     <ContextMenuItem onSelect={() => toggleCheckedBundle(b.id)}>

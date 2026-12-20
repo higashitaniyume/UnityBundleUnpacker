@@ -1,7 +1,10 @@
-import { ExternalLink, FileArchive, FileBox, FolderKanban, FolderOpen, Home, Loader2, Play, RotateCcw, Save, Search, Square, X } from 'lucide-react';
+import { useId } from 'react';
+import { ExternalLink, FileArchive, FileBox, Filter, FolderKanban, FolderOpen, Home, Loader2, Play, RotateCcw, Save, Search, Square, X } from 'lucide-react';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { bridge } from '@/lib/bridge';
-import { useUnpackerStore } from '@/store/useUnpackerStore';
+import { EXPORT_TYPE_PRESETS, formatExportFilterSummary, isPartialExportFilter } from '@/lib/bundleOutputs';
+import { ALL_EXPORT_TYPES, useUnpackerStore } from '@/store/useUnpackerStore';
 
 interface ToolStripProps {
   onResetLayout: () => void;
@@ -21,11 +24,14 @@ export function ToolStrip({ onResetLayout }: ToolStripProps) {
     unpacking,
     decodingAudio,
     env,
+    settings,
     autoScanOnSelect,
     openWorkspaceDialog,
     cancelPendingWorkspaceSave,
     setInputPath,
     setOutputDir,
+    toggleExportType,
+    setExportTypes,
     pickFolderAndOpen,
     pickSingleFileAndOpen,
     pickZipAndOpen,
@@ -35,7 +41,11 @@ export function ToolStrip({ onResetLayout }: ToolStripProps) {
     showWelcome,
   } = useUnpackerStore();
 
+  const filterPopoverId = useId();
   const isBusy = scanning || unpacking || decodingAudio;
+  const partialFilter = isPartialExportFilter(settings.exportTypes);
+  const noExportTypes = settings.exportTypes.length === 0;
+  const filterSummary = formatExportFilterSummary(settings.exportTypes);
   const isAudioOnlyInput =
     (scanResult !== null && scanResult.totalBundles === 0 && scanResult.looseAudioCount > 0) ||
     /\.(bnk|pck|wem)$/i.test(inputPath.trim());
@@ -195,6 +205,78 @@ export function ToolStrip({ onResetLayout }: ToolStripProps) {
 
       <div className="h-4 w-px bg-border mx-0.5 shrink-0" />
 
+      {/* Visible Export Type Filter Trigger + Native Popover Quick-Selector */}
+      <button
+        type="button"
+        popoverTarget={filterPopoverId}
+        disabled={isBusy}
+        title={
+          noExportTypes
+            ? '未勾选任何导出资产类型，请点击选择'
+            : partialFilter
+              ? `当前全量解包仅导出：${settings.exportTypes.join(', ')}（点击调整或恢复全部）`
+              : '当前全量解包将导出全部 11 类资产（点击筛选）'
+        }
+        className={`inline-flex h-6 items-center gap-1 rounded-xs border px-2 text-[11px] font-medium cursor-pointer shrink-0 disabled:opacity-40 ${
+          noExportTypes
+            ? 'border-red-500/50 bg-red-500/15 text-red-400 hover:bg-red-500/25'
+            : partialFilter
+              ? 'border-amber-500/50 bg-amber-500/15 text-amber-400 hover:bg-amber-500/25'
+              : 'border-border bg-secondary/70 text-muted-foreground hover:bg-accent hover:text-foreground'
+        }`}
+      >
+        <Filter className="h-3 w-3 shrink-0" aria-hidden="true" />
+        <span className="max-w-[116px] truncate">{partialFilter || noExportTypes ? `筛选: ${filterSummary}` : '全部类型'}</span>
+      </button>
+
+      <div
+        id={filterPopoverId}
+        popover="auto"
+        className="ide-filter-popover w-[320px] rounded-sm border border-border bg-popover p-2.5 text-popover-foreground shadow-xl text-[11.5px]"
+      >
+        <div className="flex items-center justify-between gap-2 border-b border-border pb-1.5 mb-2">
+          <span className="font-semibold text-foreground">全量解包导出类型 ({settings.exportTypes.length}/{ALL_EXPORT_TYPES.length})</span>
+          <button
+            type="button"
+            popoverTarget={filterPopoverId}
+            popoverTargetAction="hide"
+            aria-label="关闭导出筛选"
+            className="inline-flex h-5 w-5 items-center justify-center rounded-xs text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
+          >
+            <X className="h-3 w-3" aria-hidden="true" />
+          </button>
+        </div>
+
+        <div className="flex flex-wrap gap-1 mb-2">
+          {EXPORT_TYPE_PRESETS.map((preset) => (
+            <button
+              key={preset.id}
+              type="button"
+              onClick={() => setExportTypes([...preset.keys])}
+              className="h-5.5 rounded-xs border border-border bg-secondary px-2 text-[11px] text-foreground hover:bg-accent cursor-pointer"
+            >
+              {preset.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="grid grid-cols-2 gap-x-2 gap-y-1.5 py-1">
+          {ALL_EXPORT_TYPES.map((t) => {
+            const checked = settings.exportTypes.includes(t.key);
+            return (
+              <label key={t.key} className="flex items-center gap-1.5 cursor-pointer select-none min-w-0">
+                <Checkbox checked={checked} onCheckedChange={() => toggleExportType(t.key)} disabled={isBusy} />
+                <span className="truncate text-[11px]">{t.label}</span>
+              </label>
+            );
+          })}
+        </div>
+
+        <div className="mt-2 border-t border-border pt-1.5 text-[10.5px] text-muted-foreground leading-snug">
+          提示：右键单个 Bundle 或目录「立即解包全部资源」默认导出该包全部资产，不受此筛选阻断。
+        </div>
+      </div>
+
       <button type="button" className={toolBtnCls} onClick={runScan} disabled={isBusy || !inputPath.trim()}>
         <Search className="h-3.5 w-3.5 text-sky-400" />
         <span>扫描</span>
@@ -205,10 +287,15 @@ export function ToolStrip({ onResetLayout }: ToolStripProps) {
           type="button"
           className="inline-flex h-6 items-center gap-1 rounded-xs bg-primary px-2.5 text-[12px] font-medium text-primary-foreground hover:opacity-90 disabled:opacity-40 disabled:pointer-events-none cursor-pointer shrink-0"
           onClick={() => runUnpack(null)}
-          disabled={isBusy || !inputPath.trim() || !outputDir.trim() || !canRunUnpack}
+          disabled={isBusy || !inputPath.trim() || !outputDir.trim() || !canRunUnpack || (!isAudioOnlyInput && noExportTypes)}
+          title={
+            partialFilter && !isAudioOnlyInput
+              ? `按当前筛选 [${settings.exportTypes.join(', ')}] 执行全量解包`
+              : undefined
+          }
         >
           <Play className="h-3 w-3 fill-current" />
-          <span>{isAudioOnlyInput ? '转码' : '解包'}</span>
+          <span>{isAudioOnlyInput ? '转码' : partialFilter ? '筛选解包' : '解包'}</span>
         </button>
       ) : (
         <button

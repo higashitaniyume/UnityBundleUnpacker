@@ -85,7 +85,7 @@ export function ProgressPanel() {
     const exportedEntries = Object.entries(summary.exportedCounts ?? {});
 
     return (
-      <div className="flex h-full flex-col bg-card text-foreground scroller p-3 gap-2.5 text-[11.5px]">
+      <div className="flex h-full flex-col bg-card text-foreground scroller-y p-3 gap-2.5 text-[11.5px]">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2">
           <div className="flex items-center gap-2">
             {summary.cancelled ? (
@@ -261,7 +261,7 @@ export function ProgressPanel() {
       </div>
 
       {/* Progress Bar + Active Workers Area */}
-      <div className="flex-1 min-h-0 scroller px-2.5 py-2 space-y-2">
+      <div className="flex-1 min-h-0 scroller-y px-2.5 py-2 space-y-2">
         <progress
           className="ide-progress ide-progress-banner block"
           aria-label="当前任务进度"

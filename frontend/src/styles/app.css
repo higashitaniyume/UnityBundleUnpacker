@@ -227,18 +227,29 @@ body,
   scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
 }
 
+.scroller-y {
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
 @supports not (scrollbar-color: auto) {
-  .scroller {
+  .scroller,
+  .scroller-y {
     scrollbar-width: auto;
   }
-  .scroller::-webkit-scrollbar {
+  .scroller::-webkit-scrollbar,
+  .scroller-y::-webkit-scrollbar {
     width: 8px;
     height: 8px;
   }
-  .scroller::-webkit-scrollbar-thumb {
+  .scroller::-webkit-scrollbar-thumb,
+  .scroller-y::-webkit-scrollbar-thumb {
     background: var(--scrollbar-thumb);
   }
-  .scroller::-webkit-scrollbar-track {
+  .scroller::-webkit-scrollbar-track,
+  .scroller-y::-webkit-scrollbar-track {
     background: var(--scrollbar-track);
   }
 }
@@ -362,6 +373,40 @@ dialog.ide-modal::backdrop {
   backdrop-filter: blur(2px);
   overflow: hidden;
   overscroll-behavior: contain;
+}
+
+/* Viewport-aware anchored filter popover per modern-web-guidance/viewport-aware-dropdowns */
+[popover].ide-filter-popover {
+  max-width: calc(100vw - 24px);
+  max-height: calc(100vh - 48px);
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+@supports (position-area: block-end) {
+  [popover].ide-filter-popover {
+    inset: auto;
+    margin: 4px 0 0;
+    position-area: block-end span-inline-start;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  }
+}
+
+/* Subtle flash highlight for Output Tree jump target */
+@keyframes ide-jump-pulse {
+  0% {
+    box-shadow: inset 0 0 0 1px var(--ide-focus);
+    background-color: color-mix(in srgb, var(--ide-focus) 32%, transparent);
+  }
+  100% {
+    box-shadow: inset 0 0 0 0 transparent;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ide-jump-highlight {
+    animation: ide-jump-pulse 1.4s ease-out;
+  }
 }
 
 /* Single-line overflow preserving filename extension */

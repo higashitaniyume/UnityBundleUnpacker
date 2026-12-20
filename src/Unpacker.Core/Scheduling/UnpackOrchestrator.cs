@@ -6,6 +6,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using UnityBundleUnpacker.Core.Abstractions;
 using UnityBundleUnpacker.Core.Audio;
+using UnityBundleUnpacker.Core.Browsing;
 using UnityBundleUnpacker.Core.Indexing;
 using UnityBundleUnpacker.Core.Models;
 using UnityBundleUnpacker.Core.RuntimeEnv;
@@ -186,11 +187,14 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
             var jobs = new List<WorkerJobRequest>(orderedBundles.Count);
             int chainedResolved = 0;
             var jobSizeById = new Dictionary<int, long>(orderedBundles.Count);
+            var jobBundleById = new Dictionary<int, BundleFileEntry>(orderedBundles.Count);
             long totalBundleBytes = 0;
             for (int i = 0; i < orderedBundles.Count; i++)
             {
                 var b = orderedBundles[i];
-                jobSizeById[i + 1] = b.FileSize;
+                int jobId = i + 1;
+                jobSizeById[jobId] = b.FileSize;
+                jobBundleById[jobId] = b;
                 totalBundleBytes += b.FileSize;
                 var depSpecs = new List<WorkerDepSpec>();
                 foreach (string depId in b.TransitiveDependencyIds)
@@ -309,7 +313,7 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
                                 string skipSummary = res.Skipped.Count > 0
                                     ? $" | 跳过: {string.Join(", ", res.Skipped.OrderByDescending(kv => kv.Value).Take(4).Select(kv => $"{kv.Key}×{kv.Value}"))}"
                                     : "";
-                                onLog?.Invoke(new("warn", "Bundle", $"[{done}/{jobs.Count}] {res.Bundle} 未导出匹配资产 | 包内对象: {objSummary}{skipSummary}"));
+                                onLog?.Invoke(new("warn", "Bundle", $"[{done}/{jobs.Count}] {res.Bundle} 未导出匹配资产（当前导出筛选=[{string.Join(", ", options.ExportTypes)}]） | 包内对象: {objSummary}{skipSummary}"));
                             }
                             else
                             {
@@ -394,6 +398,16 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
             {
                 onLog?.Invoke(new("info", "Unpack",
                     $"Bundle 阶段{(wasCancelled ? "已停止" : "完成")}: 已处理 {workerResults.Count}/{jobs.Count} 包, 提取 Wwise Bank={extractedBanks.Count} 个, 耗时 {sw.Elapsed.TotalSeconds:F2}s"));
+
+                if (!wasCancelled && allExported.Values.Sum() == 0 && allObjectTypes.Count > 0)
+                {
+                    var excludedPresent = DescribeFilterExcludedTypes(allObjectTypes, options.ExportTypes);
+                    if (excludedPresent.Count > 0)
+                    {
+                        onLog?.Invoke(new("warn", "Filter",
+                            $"本轮共处理 {workerResults.Count} 个 Bundle 但导出 0 个文件：当前导出筛选仅勾选 [{string.Join(", ", options.ExportTypes)}]，但包内包含 {string.Join("、", excludedPresent)}。可在顶部工具栏调整导出筛选，或右键选择「立即解包全部资源」。"));
+                    }
+                }
             }
 
             // Decode Wwise (.bnk / .pck / .wem) audio via C# HIRC + vgmstream-cli
@@ -439,6 +453,44 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
                 }
             }
 
+            // Persist incremental bundle -> output provenance index (<outputDir>/bundle_outputs.json)
+            if (workerResults.Count > 0)
+            {
+                try
+                {
+                    string nowUtc = DateTime.UtcNow.ToString("O");
+                    var provenanceRecords = new List<BundleOutputRecord>(workerResults.Count);
+                    foreach (var r in workerResults)
+                    {
+                        jobBundleById.TryGetValue(r.JobId, out var b);
+                        string srcPath = b is not null && !b.FromZip && !isZip && stagingDir is null ? b.SourcePath : "";
+                        provenanceRecords.Add(new BundleOutputRecord(
+                            BundleId: b?.Id ?? r.Bundle,
+                            SourcePath: srcPath,
+                            RelativePath: b?.RelativePath ?? r.Bundle,
+                            BundleName: b?.FileName ?? Path.GetFileName(r.Bundle),
+                            LastUnpackedUtc: nowUtc,
+                            ExportTypesUsed: [.. options.ExportTypes],
+                            ExportedCount: r.Exported.Values.Sum(),
+                            ExportedCounts: new Dictionary<string, int>(r.Exported, StringComparer.Ordinal),
+                            ObjectTypes: new Dictionary<string, int>(r.ObjectTypes, StringComparer.Ordinal),
+                            OutputDirs: r.OutputDirs is not null ? [.. r.OutputDirs] : [],
+                            OutputFiles: r.ExportedFiles is not null ? [.. r.ExportedFiles] : [],
+                            OutputFilesTruncated: r.ExportedFilesTruncated
+                        ));
+                    }
+                    BundleOutputIndexStore.MergeAndSave(options.OutputDir, provenanceRecords);
+                    if (audioTracks.Count > 0)
+                    {
+                        BundleOutputIndexStore.AttachDecodedWwiseTracks(options.OutputDir, audioTracks);
+                    }
+                }
+                catch
+                {
+                    // Never fail an unpack run due to auxiliary UI index I/O
+                }
+            }
+
             sw.Stop();
             var summary = new UnpackSummary(
                 InputPath: options.InputPath,
@@ -458,7 +510,8 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
                 Errors: allErrors,
                 AudioTracks: audioTracks,
                 MissingExternalCabCount: targetMissingCabCount,
-                MissingCabSummary: targetMissingCabSummary
+                MissingCabSummary: targetMissingCabSummary,
+                ExportTypesUsed: [.. options.ExportTypes]
             );
 
             if (!wasCancelled)
@@ -501,7 +554,8 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
                 AllUnityObjectTypes: new(),
                 ErrorCount: 0,
                 Errors: [],
-                AudioTracks: []
+                AudioTracks: [],
+                ExportTypesUsed: [.. options.ExportTypes]
             );
         }
         finally
@@ -511,6 +565,37 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
                 try { Directory.Delete(stagingDir, recursive: true); } catch { }
             }
         }
+    }
+
+    private static List<string> DescribeFilterExcludedTypes(
+        Dictionary<string, int> objectTypes,
+        IReadOnlyCollection<string> exportTypes)
+    {
+        var enabled = new HashSet<string>(exportTypes, StringComparer.OrdinalIgnoreCase);
+        var map = new (string ObjectType, string ExportKey)[]
+        {
+            ("Sprite", "Sprite"),
+            ("Texture2D", "Texture2D"),
+            ("TextAsset", "TextAsset"),
+            ("AudioClip", "Audio"),
+            ("VideoClip", "VideoClip"),
+            ("Font", "Font"),
+            ("Mesh", "Mesh"),
+            ("Cubemap", "Cubemap"),
+            ("Shader", "Shader"),
+            ("AnimationClip", "AnimationClip"),
+            ("Material", "Material")
+        };
+
+        var excluded = new List<string>();
+        foreach (var (objType, expKey) in map)
+        {
+            if (!enabled.Contains(expKey) && objectTypes.TryGetValue(objType, out int count) && count > 0)
+            {
+                excluded.Add($"{objType}×{count}");
+            }
+        }
+        return excluded;
     }
 
     private static string? ResolveDependencySearchRoot(string singleFilePath)

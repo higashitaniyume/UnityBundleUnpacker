@@ -18,7 +18,7 @@ export function RuntimeEnvPanel() {
   } = useUnpackerStore();
 
   return (
-    <div className="h-full scroller bg-card text-foreground text-[12px]">
+    <div className="h-full scroller-y bg-card text-foreground text-[12px]">
       <div className="flex items-center justify-between border-b border-border bg-secondary px-2.5 py-1.5">
         <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Runtime Status</span>
         <button
@@ -38,7 +38,7 @@ export function RuntimeEnvPanel() {
             env === null ? 'bg-sky-400 animate-pulse' : env.readyToUnpack ? 'bg-emerald-400' : 'bg-amber-400'
           }`}
         />
-        <span className="text-[11.5px] leading-snug">
+        <span className="min-w-0 flex-1 text-[11.5px] leading-snug break-words [overflow-wrap:anywhere]">
           {env === null ? 'Probing system Python and bundled tools...' : env.statusMessage}
         </span>
       </div>
@@ -144,7 +144,7 @@ export function RuntimeEnvPanel() {
         </div>
 
         <label className="flex items-center justify-between gap-2 cursor-pointer text-[11.5px]">
-          <span>Use system Python directly (skip venv)</span>
+          <span className="min-w-0 flex-1">Use system Python directly (skip venv)</span>
           <input
             type="checkbox"
             checked={settings.useSystemPythonDirectly}

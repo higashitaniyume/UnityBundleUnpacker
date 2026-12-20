@@ -35,10 +35,32 @@ def handle_unpack_job(job: dict) -> dict:
     skipped: dict[str, int] = {}
     object_types: dict[str, int] = {}
     extracted_banks: list[str] = []
+    exported_files: list[str] = []
+    exported_files_truncated = False
+    output_dirs: list[str] = []
+    output_dirs_seen: set[str] = set()
     errors: list[dict] = []
+
+    max_tracked_files = 500
 
     def inc(d: dict, k: str, n: int = 1):
         d[k] = d.get(k, 0) + n
+
+    def track_output(saved_path: Path):
+        nonlocal exported_files_truncated
+        try:
+            rel = saved_path.relative_to(out_root).as_posix()
+        except ValueError:
+            rel = saved_path.name
+        if "/" in rel:
+            folder = rel.rsplit("/", 1)[0]
+            if folder and folder not in output_dirs_seen:
+                output_dirs_seen.add(folder)
+                output_dirs.append(folder)
+        if len(exported_files) < max_tracked_files:
+            exported_files.append(rel)
+        else:
+            exported_files_truncated = True
 
     try:
         decrypt_fn = load_decrypt_plugin(decrypt_plugin)
@@ -106,6 +128,7 @@ def handle_unpack_job(job: dict) -> dict:
                             bnk_target = out_root / "Audio" / "WwiseSoundBanks" / f"{bnk_name}.bnk"
                             saved_bnk = write_bytes_atomic_unique(bnk_target, o.path_id, raw_data)
                             extracted_banks.append(str(saved_bnk))
+                            track_output(saved_bnk)
                             inc(exported, "WwiseSoundBank(.bnk)")
                             ev_names = tree.get("eventNames")
                             if ev_names:
@@ -156,7 +179,8 @@ def handle_unpack_job(job: dict) -> dict:
                         t_name = sanitize_segment(tex.m_Name or f"tex_{o.path_id}")
                         target = out_root / "Texture2D" / "_embedded" / bundle_group_rel / f"{t_name}.png"
 
-                    write_bytes_atomic_unique(target, o.path_id, png_bytes)
+                    saved = write_bytes_atomic_unique(target, o.path_id, png_bytes)
+                    track_output(saved)
                     inc(exported, "Texture2D(.png)")
 
                 elif tname == "Sprite" and "Sprite" in export_types:
@@ -168,7 +192,8 @@ def handle_unpack_job(job: dict) -> dict:
                         target = out_root / "Sprite" / bundle_group_rel / sanitize_segment(atlas_name) / f"{s_name}.png"
                     else:
                         target = out_root / "Sprite" / bundle_group_rel / f"{s_name}.png"
-                    write_bytes_atomic_unique(target, o.path_id, png_bytes)
+                    saved = write_bytes_atomic_unique(target, o.path_id, png_bytes)
+                    track_output(saved)
                     inc(exported, "Sprite(.png)")
 
                 elif tname == "Cubemap" and "Cubemap" in export_types:
@@ -179,7 +204,8 @@ def handle_unpack_job(job: dict) -> dict:
                     png_bytes = encode_png(cm.image, png_compress)
                     c_name = sanitize_segment(cm.m_Name or f"cubemap_{o.path_id}")
                     target = out_root / "Cubemap" / bundle_group_rel / f"{c_name}.png"
-                    write_bytes_atomic_unique(target, o.path_id, png_bytes)
+                    saved = write_bytes_atomic_unique(target, o.path_id, png_bytes)
+                    track_output(saved)
                     inc(exported, "Cubemap(.png)")
 
                 elif tname == "VideoClip" and "VideoClip" in export_types:
@@ -198,7 +224,8 @@ def handle_unpack_job(job: dict) -> dict:
                     ext = detect_video_ext(getattr(vc, "m_OriginalPath", ""), raw_vid)
                     v_name = sanitize_segment(vc.m_Name or bundle_group.split("/")[-1] or f"video_{o.path_id}")
                     target = out_root / "VideoClip" / f"{v_name}{ext}"
-                    write_bytes_atomic_unique(target, o.path_id, raw_vid)
+                    saved = write_bytes_atomic_unique(target, o.path_id, raw_vid)
+                    track_output(saved)
                     inc(exported, f"VideoClip({ext})")
 
                 elif tname == "TextAsset" and "TextAsset" in export_types:
@@ -215,7 +242,8 @@ def handle_unpack_job(job: dict) -> dict:
                     else:
                         sub = Path("_other") / bundle_group_rel
                     target = out_root / "TextAsset" / sub / f"{t_name}{ext}"
-                    write_bytes_atomic_unique(target, o.path_id, raw_bytes)
+                    saved = write_bytes_atomic_unique(target, o.path_id, raw_bytes)
+                    track_output(saved)
                     inc(exported, f"TextAsset({ext or Path(t_name).suffix or '.raw'})")
 
                 elif tname == "AudioClip" and "Audio" in export_types:
@@ -226,7 +254,8 @@ def handle_unpack_job(job: dict) -> dict:
                         continue
                     for sname, sdata in samples.items():
                         target = out_root / "Audio" / "AudioClip" / bundle_group_rel / sanitize_segment(sname)
-                        write_bytes_atomic_unique(target, o.path_id, sdata)
+                        saved = write_bytes_atomic_unique(target, o.path_id, sdata)
+                        track_output(saved)
                         inc(exported, "AudioClip")
 
                 elif tname == "Font" and "Font" in export_types:
@@ -239,7 +268,8 @@ def handle_unpack_job(job: dict) -> dict:
                     ext = ".otf" if raw_font.startswith(b"OTTO") else ".ttf"
                     f_name = sanitize_segment(ft.m_Name or f"font_{o.path_id}")
                     target = out_root / "Font" / f"{f_name}{ext}"
-                    write_bytes_atomic_unique(target, o.path_id, raw_font)
+                    saved = write_bytes_atomic_unique(target, o.path_id, raw_font)
+                    track_output(saved)
                     inc(exported, f"Font({ext})")
 
                 elif tname == "Mesh" and "Mesh" in export_types:
@@ -250,7 +280,8 @@ def handle_unpack_job(job: dict) -> dict:
                         continue
                     m_name = sanitize_segment(mesh.m_Name or f"mesh_{o.path_id}")
                     target = out_root / "Mesh" / bundle_group_rel / f"{m_name}.obj"
-                    write_bytes_atomic_unique(target, o.path_id, obj_str.encode("utf-8"))
+                    saved = write_bytes_atomic_unique(target, o.path_id, obj_str.encode("utf-8"))
+                    track_output(saved)
                     inc(exported, "Mesh(.obj)")
 
                 elif tname == "Shader" and "Shader" in export_types:
@@ -264,7 +295,8 @@ def handle_unpack_job(job: dict) -> dict:
                         continue
                     s_name = sanitize_segment(sh.m_Name or getattr(getattr(sh, "m_ParsedForm", None), "m_Name", None) or f"shader_{o.path_id}")
                     target = out_root / "Shader" / bundle_group_rel / f"{s_name}.shader"
-                    write_bytes_atomic_unique(target, o.path_id, sh_txt.encode("utf-8"))
+                    saved = write_bytes_atomic_unique(target, o.path_id, sh_txt.encode("utf-8"))
+                    track_output(saved)
                     inc(exported, "Shader(.shader)")
 
                 elif tname == "AnimationClip" and "AnimationClip" in export_types:
@@ -272,7 +304,8 @@ def handle_unpack_job(job: dict) -> dict:
                     a_name = sanitize_segment(tree.get("m_Name") or f"anim_{o.path_id}")
                     data = json.dumps(make_json_safe(tree), ensure_ascii=False, indent=2).encode("utf-8")
                     target = out_root / "AnimationClip" / bundle_group_rel / f"{a_name}.json"
-                    write_bytes_atomic_unique(target, o.path_id, data)
+                    saved = write_bytes_atomic_unique(target, o.path_id, data)
+                    track_output(saved)
                     inc(exported, "AnimationClip(.json)")
 
                 elif tname == "Material" and "Material" in export_types:
@@ -280,7 +313,8 @@ def handle_unpack_job(job: dict) -> dict:
                     m_name = sanitize_segment(tree.get("m_Name") or f"mat_{o.path_id}")
                     data = json.dumps(make_json_safe(tree), ensure_ascii=False, indent=2).encode("utf-8")
                     target = out_root / "Material" / bundle_group_rel / f"{m_name}.json"
-                    write_bytes_atomic_unique(target, o.path_id, data)
+                    saved = write_bytes_atomic_unique(target, o.path_id, data)
+                    track_output(saved)
                     inc(exported, "Material(.json)")
 
             except Exception as ex:
@@ -297,5 +331,8 @@ def handle_unpack_job(job: dict) -> dict:
         "skipped": skipped,
         "objectTypes": object_types,
         "extractedBanks": extracted_banks,
+        "exportedFiles": exported_files,
+        "outputDirs": output_dirs,
+        "exportedFilesTruncated": exported_files_truncated,
         "errors": errors,
     }

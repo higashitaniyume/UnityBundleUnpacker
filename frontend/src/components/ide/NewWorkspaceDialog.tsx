@@ -176,7 +176,7 @@ export function NewWorkspaceDialog({ open, onClose }: NewWorkspaceDialogProps) {
 
   return (
     <ModalDialog open={open} onClose={onClose} title={dialogTitle} subtitle={dialogSubtitle} widthClass="w-[570px]">
-      <div className="space-y-3.5 text-[12px]">
+      <div className="min-w-0 space-y-3.5 text-[12px]">
         {/* Pending Source Banner for Option B */}
         {isOpenSource && pendingOpenSource && (
           <div className="flex items-start gap-2 rounded-xs border border-primary/35 bg-primary/8 px-3 py-2">
@@ -192,7 +192,7 @@ export function NewWorkspaceDialog({ open, onClose }: NewWorkspaceDialogProps) {
         {isSaveSession && jobActive && (
           <div className="flex items-start gap-2 rounded-xs border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-[11.5px]">
             <Loader2 className="h-4 w-4 shrink-0 animate-spin text-sky-400 mt-0.5" aria-hidden="true" />
-            <div className="text-foreground/90 leading-relaxed">
+            <div className="min-w-0 flex-1 text-foreground/90 leading-relaxed">
               <span className="font-semibold text-sky-400">当前有任务正在运行：</span>
               确认后会立即初始化工作区结构，并在任务完成或停止后自动将全部已解包输出与实时日志安全迁入该工作区，不会中断当前进度。
             </div>
@@ -252,7 +252,7 @@ export function NewWorkspaceDialog({ open, onClose }: NewWorkspaceDialogProps) {
                   <Clock className="h-3 w-3" aria-hidden="true" />
                   <span>最近工作区（点击直接绑定当前源并打开）</span>
                 </div>
-                <ul className="divide-y divide-border/50 max-h-48 scroller">
+                <ul className="divide-y divide-border/50 max-h-48 scroller-y">
                   {recentWorkspaces.map((rw) => (
                     <li key={rw.rootDir}>
                       <button
@@ -333,9 +333,9 @@ export function NewWorkspaceDialog({ open, onClose }: NewWorkspaceDialogProps) {
             {/* Live Directory Inspection Feedback */}
             {check && check.isExistingWorkspace && (
               <div className="flex items-start justify-between gap-3 rounded-xs border border-sky-500/40 bg-sky-500/10 p-2.5 text-[11.5px]">
-                <div className="flex items-start gap-2 min-w-0">
+                <div className="flex items-start gap-2 min-w-0 flex-1">
                   <Info className="h-4 w-4 shrink-0 text-sky-400 mt-0.5" aria-hidden="true" />
-                  <div>
+                  <div className="min-w-0 flex-1">
                     <div className="font-medium text-foreground">该目录已经是一个工作区</div>
                     <div className="text-[11px] text-muted-foreground ide-mono break-all">
                       已检测到清单：{check.existingManifestPath}
@@ -368,7 +368,7 @@ export function NewWorkspaceDialog({ open, onClose }: NewWorkspaceDialogProps) {
               <div className="space-y-2 rounded-xs border border-amber-500/40 bg-amber-500/10 p-2.5 text-[11.5px]">
                 <div className="flex items-start gap-2 text-amber-400">
                   <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
-                  <div className="font-medium">
+                  <div className="min-w-0 flex-1 font-medium">
                     所选目录非空（已有 {check?.entryCount ?? 0} 个项目），将在其下新建独立干净子目录作为工作区：
                   </div>
                 </div>
@@ -405,33 +405,42 @@ export function NewWorkspaceDialog({ open, onClose }: NewWorkspaceDialogProps) {
 
             {/* Migration Checkboxes when Saving Temporary Session */}
             {isSaveSession && (
-              <div className="space-y-1.5 rounded-xs border border-border bg-secondary/35 px-3 py-2 text-[11.5px]">
-                <label className="flex items-center gap-2 cursor-pointer select-none">
+              <div className="space-y-2 rounded-xs border border-border bg-secondary/35 px-3 py-2.5 text-[11.5px]">
+                <label className="flex items-start gap-2 cursor-pointer select-none min-w-0">
                   <input
                     type="checkbox"
+                    className="mt-0.5 shrink-0"
                     checked={copyExistingOutputs}
                     onChange={(e) => setCopyExistingOutputs(e.target.checked)}
                   />
-                  <span>
-                    迁入当前临时输出目录中的所有已解包文件
-                    {outputDir ? <span className="ml-1 ide-mono text-[10.5px] text-muted-foreground">({outputDir})</span> : null}
-                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-foreground">迁入当前临时输出目录中的所有已解包文件</div>
+                    {outputDir ? (
+                      <div
+                        className="mt-0.5 ide-mono text-[10.5px] text-muted-foreground break-all leading-snug"
+                        title={outputDir}
+                      >
+                        {outputDir}
+                      </div>
+                    ) : null}
+                  </div>
                 </label>
-                <label className="flex items-center gap-2 cursor-pointer select-none text-muted-foreground">
+                <label className="flex items-start gap-2 cursor-pointer select-none text-muted-foreground min-w-0">
                   <input
                     type="checkbox"
+                    className="mt-0.5 shrink-0"
                     checked={deleteSourceAfterCopy}
                     disabled={!copyExistingOutputs}
                     onChange={(e) => setDeleteSourceAfterCopy(e.target.checked)}
                   />
-                  <span>迁入完成后自动删除原临时输出目录</span>
+                  <span className="min-w-0 flex-1">迁入完成后自动删除原临时输出目录</span>
                 </label>
               </div>
             )}
 
             {/* Structure Preview */}
             {effectivePath && !check?.isExistingWorkspace && (
-              <div className="rounded-xs border border-border bg-secondary/40 p-2.5 space-y-1 ide-mono text-[10.5px] text-muted-foreground">
+              <div className="rounded-xs border border-border bg-secondary/40 p-2.5 space-y-1 ide-mono text-[10.5px] text-muted-foreground break-words">
                 <div className="font-sans text-[11px] font-medium text-foreground">将初始化以下工作区结构：</div>
                 <div className="text-foreground truncate" title={effectivePath}>
                   {effectivePath}\

@@ -8,6 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from unpacker_worker.exporters import handle_unpack_job
 from unpacker_worker.io_utils import (
     detect_text_ext,
     detect_video_ext,
@@ -65,6 +66,29 @@ class WorkerPackageTests(unittest.TestCase):
         lines = [json.loads(line) for line in proc.stdout.strip().splitlines()]
         self.assertEqual(lines[0]["type"], "ready")
         self.assertEqual(lines[1]["type"], "bye")
+
+    def test_unpack_job_returns_provenance_fields(self):
+        with tempfile.TemporaryDirectory() as td:
+            fake_bundle = Path(td) / "empty.bundle"
+            fake_bundle.write_bytes(b"not_a_real_bundle")
+            out_dir = Path(td) / "out"
+            res = handle_unpack_job(
+                {
+                    "jobId": 1,
+                    "bundlePath": str(fake_bundle),
+                    "bundleName": "empty.bundle",
+                    "relativePath": "empty.bundle",
+                    "outRoot": str(out_dir),
+                    "exportTypes": ["Sprite", "Texture2D"],
+                }
+            )
+            self.assertEqual(res["type"], "result")
+            self.assertIn("exportedFiles", res)
+            self.assertIn("outputDirs", res)
+            self.assertIn("exportedFilesTruncated", res)
+            self.assertIsInstance(res["exportedFiles"], list)
+            self.assertIsInstance(res["outputDirs"], list)
+            self.assertFalse(res["exportedFilesTruncated"])
 
 
 if __name__ == "__main__":

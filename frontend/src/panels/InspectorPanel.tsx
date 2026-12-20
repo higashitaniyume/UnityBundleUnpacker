@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
+  AlertTriangle,
+  ArrowUpRight,
   AudioLines,
   Check,
+  CheckCircle2,
   Copy,
   ExternalLink,
   FolderSearch,
@@ -12,6 +15,13 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { bridge, previewUrl, type BundleFileEntry } from '@/lib/bridge';
+import {
+  ALL_EXPORT_TYPE_KEYS,
+  buildBundleOutputLookup,
+  findBundleOutputRecord,
+  findExcludedObjectTypes,
+  matchBundleOutputFiles,
+} from '@/lib/bundleOutputs';
 import { formatBytes, isWwiseAudioExt, joinWindowsPath } from '@/lib/utils';
 import { useUnpackerStore } from '@/store/useUnpackerStore';
 
@@ -20,6 +30,7 @@ export function InspectorPanel() {
     scanResult,
     inputMeta,
     summary,
+    bundleOutputs,
     selectedBundleId,
     selectedFile,
     browserFiles,
@@ -35,6 +46,7 @@ export function InspectorPanel() {
     renameSelectedFile,
     openInputSource,
     runUnpack,
+    jumpToBundleOutputs,
     decodeAudioFiles,
   } = useUnpackerStore();
 
@@ -67,7 +79,13 @@ export function InspectorPanel() {
     return map;
   }, [scanResult]);
 
+  const outputLookup = useMemo(() => buildBundleOutputLookup(bundleOutputs), [bundleOutputs]);
   const bundle = selectedBundleId ? bundleMap.get(selectedBundleId) ?? null : null;
+  const bundleOutRec = bundle ? findBundleOutputRecord(bundle, outputLookup) : null;
+  const bundleMatchedFiles = useMemo(
+    () => (bundleOutRec ? matchBundleOutputFiles(bundleOutRec, browserFiles) : []),
+    [bundleOutRec, browserFiles]
+  );
 
   function copyValue(label: string, val: string) {
     navigator.clipboard?.writeText(val).then(() => toast.success(`已复制 ${label}`));
@@ -105,7 +123,7 @@ export function InspectorPanel() {
     const canDecodeWwise = !isBusy && Boolean(env?.vgmstreamReady) && Boolean(browserDir);
 
     return (
-      <div className="h-full scroller bg-card text-foreground text-[12px]">
+      <div className="h-full scroller-y bg-card text-foreground text-[12px]">
         <div className="flex items-center justify-between border-b border-border bg-secondary px-2.5 py-1.5">
           <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">资产预览与编辑</span>
           <button
@@ -273,18 +291,23 @@ export function InspectorPanel() {
 
   // 2. Scanned Bundle Inspector
   if (bundle) {
+    const excludedInPrev =
+      bundleOutRec && bundleOutRec.exportedCount === 0
+        ? findExcludedObjectTypes(bundleOutRec.objectTypes ?? {}, bundleOutRec.exportTypesUsed ?? [])
+        : [];
     return (
-      <div className="h-full scroller bg-card text-foreground text-[12px]">
+      <div className="h-full scroller-y bg-card text-foreground text-[12px]">
         <div className="flex items-center justify-between border-b border-border bg-secondary px-2.5 py-1.5">
           <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Bundle 属性检查器</span>
           <button
             type="button"
             disabled={isBusy || !outputDir.trim() || !env?.readyToUnpack}
-            onClick={() => runUnpack([bundle.id])}
+            onClick={() => runUnpack([bundle.id], { exportTypesOverride: [...ALL_EXPORT_TYPE_KEYS] })}
+            title="解包此 Bundle 中的全部类型资源"
             className="inline-flex h-5.5 items-center gap-1 rounded-xs bg-primary px-2 text-[11px] font-medium text-primary-foreground hover:opacity-90 disabled:opacity-40 cursor-pointer"
           >
             <Play className="h-2.5 w-2.5 fill-current" aria-hidden="true" />
-            <span>单包解包</span>
+            <span>全部解包</span>
           </button>
         </div>
 
@@ -305,6 +328,78 @@ export function InspectorPanel() {
             <div className="text-[10px] text-muted-foreground">混淆前缀</div>
           </div>
         </div>
+
+        {/* Unpacked Provenance Jump Card */}
+        {bundleOutRec && bundleOutRec.exportedCount > 0 && (
+          <div className="border-b border-emerald-500/30 bg-emerald-500/8 p-2.5 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-emerald-400 min-w-0">
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span className="truncate">已解包 · 导出 {bundleOutRec.exportedCount} 个资源</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => void jumpToBundleOutputs(bundle)}
+                className="inline-flex h-6 shrink-0 items-center gap-1 rounded-xs border border-emerald-500/50 bg-emerald-500/18 px-2 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/30 cursor-pointer"
+              >
+                <span>定位输出树</span>
+                <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+              </button>
+            </div>
+            {Object.keys(bundleOutRec.exportedCounts ?? {}).length > 0 && (
+              <div className="flex flex-wrap gap-1">
+                {Object.entries(bundleOutRec.exportedCounts).map(([k, v]) => (
+                  <span
+                    key={k}
+                    className="rounded-xs border border-border bg-card px-1.5 py-0.5 ide-mono text-[10px] text-muted-foreground"
+                  >
+                    {k}×{v}
+                  </span>
+                ))}
+              </div>
+            )}
+            {bundleMatchedFiles.length > 0 && (
+              <div className="space-y-0.5 pt-0.5">
+                {bundleMatchedFiles.slice(0, 6).map((mf) => (
+                  <button
+                    key={mf.relativePath}
+                    type="button"
+                    onClick={() => selectFile(mf, true)}
+                    title={mf.relativePath}
+                    className="block w-full truncate rounded-xs px-1.5 py-0.5 text-left ide-mono text-[10.5px] text-foreground/90 hover:bg-accent cursor-pointer"
+                  >
+                    {mf.relativePath}
+                  </button>
+                ))}
+                {bundleMatchedFiles.length > 6 && (
+                  <div className="px-1.5 text-[10.5px] text-muted-foreground">
+                    其余 {bundleMatchedFiles.length - 6} 个文件可点击「定位输出树」浏览
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {bundleOutRec && bundleOutRec.exportedCount === 0 && excludedInPrev.length > 0 && (
+          <div className="border-b border-amber-500/35 bg-amber-500/10 p-2.5 space-y-1.5 text-[11px]">
+            <div className="flex items-start gap-1.5 text-amber-400">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="min-w-0 flex-1 leading-snug">
+                上次仅按 [{(bundleOutRec.exportTypesUsed ?? []).join(', ')}] 筛选，未导出包内的 {excludedInPrev.slice(0, 4).join('、')}。
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={isBusy || !outputDir.trim() || !env?.readyToUnpack}
+              onClick={() => runUnpack([bundle.id], { exportTypesOverride: [...ALL_EXPORT_TYPE_KEYS] })}
+              className="inline-flex h-6 w-full items-center justify-center gap-1 rounded-xs bg-primary px-2 text-[11px] font-medium text-primary-foreground hover:opacity-90 disabled:opacity-40 cursor-pointer"
+            >
+              <Play className="h-2.5 w-2.5 fill-current" aria-hidden="true" />
+              <span>使用全部类型重新解包</span>
+            </button>
+          </div>
+        )}
 
         <KV label="文件名" value={bundle.fileName} mono onCopy={() => copyValue('文件名', bundle.fileName)} />
         <KV label="相对路径" value={bundle.relativePath} mono onCopy={() => copyValue('相对路径', bundle.relativePath)} />
@@ -403,7 +498,7 @@ export function InspectorPanel() {
 
   // 3. Workspace Summary Fallback
   return (
-    <div className="h-full scroller bg-card text-foreground text-[12px]">
+    <div className="h-full scroller-y bg-card text-foreground text-[12px]">
       <SectionHeader title="工作区概览" />
       <KV label="已扫描 Bundle" value={String(scanResult?.totalBundles ?? 0)} mono />
       <KV label="总文件体积" value={formatBytes(scanResult?.totalBundleBytes ?? 0)} mono />
