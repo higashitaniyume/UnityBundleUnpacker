@@ -139,7 +139,6 @@ interface UnpackerState {
   scanResult: ScanResult | null;
   unpacking: boolean;
   decodingAudio: boolean;
-  progressBannerExpanded: boolean;
   progress: UnpackProgressEvent | null;
   summary: UnpackSummary | null;
 
@@ -149,7 +148,6 @@ interface UnpackerState {
   appendLog: (level: ConsoleLogEntry['level'], source: string, message: string) => void;
   clearLogs: () => void;
   setAutoScanOnSelect: (enabled: boolean) => void;
-  setProgressBannerExpanded: (expanded: boolean) => void;
   enterWorkbench: (focusPanel?: string) => void;
   clearPendingFocusPanel: () => void;
   showWelcome: () => void;
@@ -198,6 +196,24 @@ interface UnpackerState {
 }
 
 let eventsBound = false;
+let pendingLogBatch: ConsoleLogEntry[] = [];
+let logFlushTimer: number | null = null;
+
+function enqueueBatchedLog(
+  entry: Omit<ConsoleLogEntry, 'id'>,
+  flush: (entries: ConsoleLogEntry[]) => void
+) {
+  pendingLogBatch.push({ ...entry, id: logSeq++ });
+  if (logFlushTimer === null) {
+    logFlushTimer = window.setTimeout(() => {
+      logFlushTimer = null;
+      if (pendingLogBatch.length === 0) return;
+      const batch = pendingLogBatch;
+      pendingLogBatch = [];
+      flush(batch);
+    }, 100);
+  }
+}
 
 export const useUnpackerStore = create<UnpackerState>((set, get) => ({
   viewMode: 'welcome',
@@ -237,7 +253,6 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
   scanResult: null,
   unpacking: false,
   decodingAudio: false,
-  progressBannerExpanded: true,
   progress: null,
   summary: null,
 
@@ -247,15 +262,13 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
 
   appendLog: (level, source, message) => {
     set((s) => ({
-      consoleLogs: [...s.consoleLogs.slice(-499), { id: logSeq++, time: nowTime(), level, source, message }],
+      consoleLogs: [...s.consoleLogs.slice(-1999), { id: logSeq++, time: nowTime(), level, source, message }],
     }));
   },
 
   clearLogs: () => set({ consoleLogs: [] }),
 
   setAutoScanOnSelect: (enabled) => set({ autoScanOnSelect: enabled }),
-
-  setProgressBannerExpanded: (expanded) => set({ progressBannerExpanded: expanded }),
 
   enterWorkbench: (focusPanel) =>
     set({
@@ -519,9 +532,20 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
         if (get().unpacking || get().scanning || get().decodingAudio) {
           set({ progress: ev });
         }
-        if (ev.phase === 'done' || ev.phase === 'cancelled' || ev.completed === 0) {
-          if (ev.message) get().appendLog(ev.phase === 'cancelled' ? 'warn' : 'info', ev.phase, ev.message);
-        }
+      });
+      bridge.on('log', (d) => {
+        const entry = d as { level?: string; source?: string; message?: string };
+        if (!entry?.message) return;
+        const lv: ConsoleLogEntry['level'] =
+          entry.level === 'ok' || entry.level === 'warn' || entry.level === 'err' ? entry.level : 'info';
+        enqueueBatchedLog(
+          { time: nowTime(), level: lv, source: entry.source || 'Core', message: entry.message },
+          (batch) => {
+            set((s) => ({
+              consoleLogs: [...s.consoleLogs, ...batch].slice(-2000),
+            }));
+          }
+        );
       });
       bridge.on('envLog', (d) => {
         const line = (d as { line?: string })?.line;
@@ -660,6 +684,7 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
     if (!input) return;
     set({
       scanning: true,
+      pendingFocusPanel: 'progress',
       progress: {
         phase: 'discover',
         completed: 0,
@@ -734,7 +759,7 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
   runUnpack: async (onlyBundleIds = null) => {
     const { inputPath, outputDir, settings, decryptPluginPath } = get();
     if (!inputPath.trim() || !outputDir.trim()) return;
-    set({ unpacking: true, summary: null });
+    set({ unpacking: true, summary: null, pendingFocusPanel: 'progress' });
     get().appendLog('info', 'Unpack', `Starting unpack: ${inputPath} -> ${outputDir} (workers=${settings.maxWorkers})`);
     try {
       const rawSummary = await bridge.call<Partial<UnpackSummary>>('unpack.start', {
@@ -824,6 +849,7 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
 
     set({
       decodingAudio: true,
+      pendingFocusPanel: 'progress',
       progress: {
         phase: 'audio',
         completed: 0,

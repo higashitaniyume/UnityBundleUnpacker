@@ -45,7 +45,8 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
         UnpackOptions options,
         ScanResult? precomputedScan = null,
         Action<UnpackProgressEvent>? onProgress = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        Action<UnpackLogEvent>? onLog = null)
     {
         var sw = Stopwatch.StartNew();
         string? stagingDir = null;
@@ -55,6 +56,9 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
 
             var env = await _envManager.InspectAsync(options.CustomPythonPath, options.UseSystemPythonDirectly, ct).ConfigureAwait(false);
             Directory.CreateDirectory(options.OutputDir);
+
+            onLog?.Invoke(new("info", "Env",
+                $"运行环境: Python={env.ActivePythonPath ?? "(未配置)"} | UnityPy={env.UnityPyVersion ?? "-"} | vgmstream={(env.VgmstreamReady ? "OK" : "未就绪")}"));
 
             string effectiveInput = options.InputPath;
             ScanResult scan;
@@ -93,6 +97,8 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
                     : _indexer.ScanAndIndex(effectiveInput, onProgress, ct);
             }
             _logger.LogInformation("Indexed {Count} bundles ({Chained} chained) from {Input}", scan.TotalBundles, scan.ChainedBundleCount, options.InputPath);
+            onLog?.Invoke(new("info", "Index",
+                $"索引就绪: {scan.TotalBundles} 个 Bundle ({scan.TotalBundleBytes / (1024.0 * 1024.0):F1} MB), 链式依赖={scan.ChainedBundleCount}, 混淆头={scan.ObfuscatedBundleCount}, 散装音频={scan.LooseAudioCount}"));
 
             // Copy discovered catalog files into output for reference
             foreach (string catPath in scan.CatalogPaths)
@@ -191,6 +197,8 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
             if (jobs.Count > 0)
             {
                 int workerCount = Math.Min(options.MaxWorkers, jobs.Count);
+                onLog?.Invoke(new("info", "Unpack",
+                    $"启动 {workerCount} 个 Python Worker | 导出类型=[{string.Join(", ", options.ExportTypes)}] | 待处理={jobs.Count} 包 ({totalBundleBytes / (1024.0 * 1024.0):F1} MB) | 链式依赖={chainedResolved} | Wwise转码={(options.DecodeWwiseAudio ? "开" : "关")}"));
                 onProgress?.Invoke(new UnpackProgressEvent(
                     Phase: "unpack",
                     Completed: 0,
@@ -207,6 +215,7 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
                     Detail: $"共 {jobs.Count} 个 Bundle，总计 {totalBundleBytes / (1024.0 * 1024.0):F1} MB"
                 ));
 
+                long lastHeartbeatTick = Environment.TickCount64;
                 try
                 {
                     await using var pool = new PythonWorkerPool(env.ActivePythonPath!, env.WorkerScriptPath!, options.MaxWorkers);
@@ -223,8 +232,31 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
                             long pb = Interlocked.Add(ref processedBundleBytes, jobSizeById.GetValueOrDefault(res.JobId));
                             var active = pool.GetActiveItemsSnapshot();
                             string breakdown = res.Exported.Count > 0
-                                ? string.Join(", ", res.Exported.OrderByDescending(kv => kv.Value).Take(3).Select(kv => $"{kv.Key}×{kv.Value}"))
+                                ? string.Join(", ", res.Exported.OrderByDescending(kv => kv.Value).Take(4).Select(kv => $"{kv.Key}×{kv.Value}"))
                                 : "无可导出资产";
+
+                            if (errs > 0)
+                            {
+                                onLog?.Invoke(new("err", "Bundle", $"[{done}/{jobs.Count}] {res.Bundle} 出现 {errs} 条错误: {res.Errors[0].Message}"));
+                            }
+                            else if (exp > 0)
+                            {
+                                onLog?.Invoke(new("ok", "Bundle", $"[{done}/{jobs.Count}] {res.Bundle} → {breakdown}"));
+                            }
+                            else
+                            {
+                                long nowTick = Environment.TickCount64;
+                                if (done % 100 == 0 || done == jobs.Count || nowTick - Interlocked.Read(ref lastHeartbeatTick) >= 2500)
+                                {
+                                    Interlocked.Exchange(ref lastHeartbeatTick, nowTick);
+                                    double elapsedSec = Math.Max(0.1, sw.Elapsed.TotalSeconds);
+                                    double mbps = pb / (1024.0 * 1024.0) / elapsedSec;
+                                    double pct = jobs.Count > 0 ? done * 100.0 / jobs.Count : 0;
+                                    onLog?.Invoke(new("info", "Unpack",
+                                        $"批量进度 {done}/{jobs.Count} ({pct:F1}%) | {pb / (1024.0 * 1024.0):F1}/{totalBundleBytes / (1024.0 * 1024.0):F1} MB ({mbps:F1} MB/s) | 累计导出 {totExp} 文件 | 错误 {totErr}"));
+                                }
+                            }
+
                             onProgress?.Invoke(new UnpackProgressEvent(
                                 Phase: "unpack",
                                 Completed: done,
@@ -290,6 +322,12 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
                 }
             }
 
+            if (jobs.Count > 0)
+            {
+                onLog?.Invoke(new("info", "Unpack",
+                    $"Bundle 阶段{(wasCancelled ? "已停止" : "完成")}: 已处理 {workerResults.Count}/{jobs.Count} 包, 提取 Wwise Bank={extractedBanks.Count} 个, 耗时 {sw.Elapsed.TotalSeconds:F2}s"));
+            }
+
             // Decode Wwise (.bnk / .pck / .wem) audio via C# HIRC + vgmstream-cli
             var audioTracks = new List<AudioTrackManifestEntry>();
             bool wantAudio = !wasCancelled && options.DecodeWwiseAudio && options.ExportTypes.Contains("Audio", StringComparer.OrdinalIgnoreCase);
@@ -310,7 +348,8 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
                             options.IgnoreAudioLoops,
                             Math.Min(options.MaxWorkers, 8),
                             onProgress,
-                            ct).ConfigureAwait(false);
+                            ct,
+                            onLog).ConfigureAwait(false);
                     }
                     catch (OperationCanceledException)
                     {

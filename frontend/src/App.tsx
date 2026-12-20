@@ -19,7 +19,6 @@ import { createDockHeaderActions, type DockSide } from '@/components/ide/DockHea
 import { DropOverlay } from '@/components/ide/DropOverlay';
 import { IdeTitleBar, type IdeLayoutPreset, type PanelMenuSpec } from '@/components/ide/TitleBar';
 import { StatusBar } from '@/components/ide/StatusBar';
-import { TaskProgressBanner } from '@/components/ide/TaskProgressBanner';
 import { ToolStrip } from '@/components/ide/ToolStrip';
 import { WelcomeView } from '@/components/ide/WelcomeView';
 import { WindowResizeHandles } from '@/components/ide/WindowResizeHandles';
@@ -31,11 +30,12 @@ import { ConsolePanel } from '@/panels/ConsolePanel';
 import { InspectorPanel } from '@/panels/InspectorPanel';
 import { OutputFilesPanel } from '@/panels/OutputFilesPanel';
 import { ProblemsPanel } from '@/panels/ProblemsPanel';
+import { ProgressPanel } from '@/panels/ProgressPanel';
 import { RuntimeEnvPanel } from '@/panels/RuntimeEnvPanel';
 import { UnpackConfigPanel } from '@/panels/UnpackConfigPanel';
 import { useUnpackerStore } from '@/store/useUnpackerStore';
 
-const LAYOUT_STORAGE_KEY = 'ubu_dockview_layout_v3';
+const LAYOUT_STORAGE_KEY = 'ubu_dockview_layout_v4';
 const AUTOHIDE_STORAGE_KEY = 'ubu_autohide_panels_v1';
 
 interface FullPanelSpec extends PanelMenuSpec {
@@ -52,8 +52,9 @@ const FULL_PANEL_SPECS: FullPanelSpec[] = [
   { id: 'inspector', title: '属性与预览 (Inspector)', shortTitle: '属性预览', side: 'right', siblings: ['inspector', 'config', 'runtime'] },
   { id: 'config', title: '解包配置 (Config)', shortTitle: '配置', side: 'right', siblings: ['inspector', 'config', 'runtime'] },
   { id: 'runtime', title: '运行环境 (Runtime)', shortTitle: '环境', side: 'right', siblings: ['inspector', 'config', 'runtime'] },
-  { id: 'console', title: '输出日志 (Output)', shortTitle: '输出日志', side: 'bottom', siblings: ['console', 'problems'] },
-  { id: 'problems', title: '问题诊断 (Problems)', shortTitle: '问题诊断', side: 'bottom', siblings: ['console', 'problems'] },
+  { id: 'progress', title: '任务进度 (Progress)', shortTitle: '任务进度', side: 'bottom', siblings: ['progress', 'console', 'problems'] },
+  { id: 'console', title: '输出日志 (Output)', shortTitle: '输出日志', side: 'bottom', siblings: ['progress', 'console', 'problems'] },
+  { id: 'problems', title: '问题诊断 (Problems)', shortTitle: '问题诊断', side: 'bottom', siblings: ['progress', 'console', 'problems'] },
 ];
 
 const PANEL_SPECS: PanelMenuSpec[] = FULL_PANEL_SPECS.map(({ id, title }) => ({ id, title }));
@@ -66,6 +67,7 @@ const PANEL_COMPONENTS: Record<string, React.FunctionComponent<IDockviewPanelPro
   config: UnpackConfigPanel,
   inspector: InspectorPanel,
   runtime: RuntimeEnvPanel,
+  progress: ProgressPanel,
   console: ConsolePanel,
   problems: ProblemsPanel,
 };
@@ -220,18 +222,24 @@ function applyIdeLayoutPreset(api: DockviewApi, preset: IdeLayoutPreset = 'stand
     position: { referencePanel: inspectorPanel, direction: 'within' },
   });
 
+  const progressPanel = api.addPanel({
+    id: 'progress',
+    component: 'progress',
+    title: '任务进度',
+    position: { referencePanel: gridPanel, direction: 'below' },
+    initialHeight: bottomHeight,
+  });
   const consolePanel = api.addPanel({
     id: 'console',
     component: 'console',
     title: '输出日志',
-    position: { referencePanel: gridPanel, direction: 'below' },
-    initialHeight: bottomHeight,
+    position: { referencePanel: progressPanel, direction: 'within' },
   });
   api.addPanel({
     id: 'problems',
     component: 'problems',
     title: '问题诊断',
-    position: { referencePanel: consolePanel, direction: 'within' },
+    position: { referencePanel: progressPanel, direction: 'within' },
   });
 
   explorerPanel.api.setActive();
@@ -633,7 +641,6 @@ export function App() {
         ) : (
           <>
             <ToolStrip onResetLayout={() => applyPreset('standard')} />
-            <TaskProgressBanner onOpenProblemsPanel={() => openPanelFromStatusBar('problems')} />
 
             {/* Dockview Workbench framed by Auto-Hide Edge Rails */}
             <div className="flex flex-1 min-h-0 overflow-hidden">
@@ -687,6 +694,7 @@ export function App() {
         )}
 
         <StatusBar
+          onOpenProgressPanel={() => openPanelFromStatusBar('progress')}
           onOpenRuntimePanel={() => openPanelFromStatusBar('runtime')}
           onOpenProblemsPanel={() => openPanelFromStatusBar('problems')}
         />

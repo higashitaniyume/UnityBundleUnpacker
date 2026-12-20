@@ -239,7 +239,8 @@ public static partial class WwiseAudioDecoder
         bool ignoreLoops,
         int maxConcurrency,
         Action<UnpackProgressEvent>? onProgress,
-        CancellationToken ct)
+        CancellationToken ct,
+        Action<UnpackLogEvent>? onLog = null)
     {
         var sw = Stopwatch.StartNew();
         var allHirc = new Dictionary<uint, (byte Type, byte[] Payload)>();
@@ -257,6 +258,7 @@ public static partial class WwiseAudioDecoder
 
         // 1. Parse all .bnk files & companion .events.json
         var orderedBanks = allBnkFiles.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
+        onLog?.Invoke(new("info", "Wwise", $"开始解析 Wwise 音频: {orderedBanks.Count} 个 .bnk, {looseAudioFiles.Count} 个散装文件 (ignoreLoops={ignoreLoops})"));
         for (int bi = 0; bi < orderedBanks.Count; bi++)
         {
             string bnkFile = orderedBanks[bi];
@@ -286,11 +288,14 @@ public static partial class WwiseAudioDecoder
                 bankMediaList.Add((bname, wid, wemBytes, null));
             }
 
+            int beforeEvents = eventIdToName.Count;
             string evJson = Path.ChangeExtension(bnkFile, ".events.json");
             if (File.Exists(evJson))
             {
                 TryLoadEventNamesJson(evJson, eventIdToName);
             }
+            int addedEvents = eventIdToName.Count - beforeEvents;
+            onLog?.Invoke(new("info", "Wwise", $"解析 Bank: {bfileName} → WEM={parsed.Media.Count}, HIRC={parsed.HircObjects.Count}{(addedEvents > 0 ? $", 事件名=+{addedEvents}" : "")}"));
         }
 
         // 2. Parse any loose .pck (AKPK) and loose .wem files
@@ -327,7 +332,11 @@ public static partial class WwiseAudioDecoder
             }
         }
 
-        if (bankMediaList.Count == 0) return [];
+        if (bankMediaList.Count == 0)
+        {
+            onLog?.Invoke(new("warn", "Wwise", "所选 SoundBank 中未包含可解码的 WEM 音频流（可能为纯事件/Init 索引库）。"));
+            return [];
+        }
 
         // 3. Map WemId -> Event names via HIRC
         var wemToEvents = new Dictionary<uint, List<string>>();
@@ -343,6 +352,8 @@ public static partial class WwiseAudioDecoder
                 if (!list.Contains(ename, StringComparer.OrdinalIgnoreCase)) list.Add(ename);
             }
         }
+
+        onLog?.Invoke(new("info", "Wwise", $"共发现 {bankMediaList.Count} 条 WEM 音轨（HIRC 事件名命中 {wemToEvents.Count} 条），启动 vgmstream-cli 并发转码..."));
 
         string decodedRoot = Path.Combine(outputRoot, "Audio", "Decoded");
         string tempWemDir = Path.Combine(Path.GetTempPath(), $"ubu_wem_{Guid.NewGuid():N}");
@@ -416,7 +427,10 @@ public static partial class WwiseAudioDecoder
                         int c = Interlocked.Increment(ref done);
                         int ok = entry.Success ? Interlocked.Increment(ref okCount) : Volatile.Read(ref okCount);
                         int err = entry.Success ? Volatile.Read(ref failedCount) : Interlocked.Increment(ref failedCount);
-                        var activeList = activeDecoding.Values.Take(6).ToList();
+                        var activeSnapshot = activeDecoding.ToArray();
+                        var activeList = new List<string>(Math.Min(6, activeSnapshot.Length));
+                        for (int idx = 0; idx < activeSnapshot.Length && activeList.Count < 6; idx++)
+                            activeList.Add(activeSnapshot[idx].Value);
                         onProgress?.Invoke(new UnpackProgressEvent(
                             Phase: "audio",
                             Completed: c,
@@ -426,12 +440,20 @@ public static partial class WwiseAudioDecoder
                             ElapsedSeconds: sw.Elapsed.TotalSeconds,
                             CurrentItem: label,
                             Message: $"正在解码 Wwise 音频 ({c}/{total})",
-                            ActiveWorkers: Math.Max(1, activeDecoding.Count),
+                            ActiveWorkers: Math.Max(1, activeSnapshot.Length),
                             ActiveItems: activeList,
                             Detail: entry.Success
                                 ? $"已解码: {Path.GetFileName(job.WavPath)} ({entry.Encoding ?? "WAV"} · {entry.Duration ?? "-"})"
                                 : $"解码失败: {Path.GetFileName(job.WavPath)} ({entry.Error})"
                         ));
+                        if (entry.Success)
+                        {
+                            onLog?.Invoke(new("ok", "Wwise", $"[{c}/{total}] ✓ {entry.OutputRelativePath} ({entry.SampleRate ?? "-"}, {entry.Channels ?? "-"}ch, {entry.Encoding ?? "WAV"}, {entry.Duration ?? "-"}, {entry.OutputBytes / 1024.0:F1} KB)"));
+                        }
+                        else
+                        {
+                            onLog?.Invoke(new("err", "Wwise", $"[{c}/{total}] ✗ {label}: {entry.Error}"));
+                        }
                     }
                     finally
                     {

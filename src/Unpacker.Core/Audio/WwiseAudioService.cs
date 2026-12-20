@@ -13,6 +13,7 @@ public sealed class WwiseAudioService : IWwiseAudioService
         bool ignoreLoops,
         int maxConcurrency,
         Action<UnpackProgressEvent>? onProgress,
-        CancellationToken ct)
-        => WwiseAudioDecoder.DecodeAllAsync(bnkPaths, looseAudioFiles, outputRoot, vgmstreamCliPath, ignoreLoops, maxConcurrency, onProgress, ct);
+        CancellationToken ct,
+        Action<UnpackLogEvent>? onLog = null)
+        => WwiseAudioDecoder.DecodeAllAsync(bnkPaths, looseAudioFiles, outputRoot, vgmstreamCliPath, ignoreLoops, maxConcurrency, onProgress, ct, onLog);
 }

@@ -61,17 +61,26 @@ public sealed class PythonWorkerPool : IAsyncDisposable
     private readonly string _workerScriptPath;
     private readonly int _workerCount;
     private readonly List<WorkerProcess> _workers = [];
-    private readonly ConcurrentDictionary<int, string> _activeSlots = new();
+    private readonly string?[] _activeSlots;
 
     public PythonWorkerPool(string pythonExe, string workerScriptPath, int workerCount)
     {
         _pythonExe = pythonExe;
         _workerScriptPath = workerScriptPath;
         _workerCount = Math.Max(1, workerCount);
+        _activeSlots = new string?[_workerCount];
     }
 
     public List<string> GetActiveItemsSnapshot()
-        => _activeSlots.OrderBy(kv => kv.Key).Select(kv => kv.Value).ToList();
+    {
+        var list = new List<string>(_activeSlots.Length);
+        for (int i = 0; i < _activeSlots.Length; i++)
+        {
+            string? slot = Volatile.Read(ref _activeSlots[i]);
+            if (slot is not null) list.Add(slot);
+        }
+        return list;
+    }
 
     public async Task<List<WorkerJobResult>> RunAllAsync(
         IReadOnlyList<WorkerJobRequest> jobs,
@@ -84,7 +93,8 @@ public sealed class PythonWorkerPool : IAsyncDisposable
         int actualWorkers = Math.Min(_workerCount, jobs.Count);
         var queue = new ConcurrentQueue<WorkerJobRequest>(jobs);
         var results = new ConcurrentBag<WorkerJobResult>();
-        _activeSlots.Clear();
+        for (int i = 0; i < _activeSlots.Length; i++)
+            Volatile.Write(ref _activeSlots[i], null);
 
         var tasks = new List<Task>(actualWorkers);
         for (int i = 0; i < actualWorkers; i++)
@@ -112,7 +122,7 @@ public sealed class PythonWorkerPool : IAsyncDisposable
             while (!ct.IsCancellationRequested && queue.TryDequeue(out var job))
             {
                 string depHint = job.Deps.Count > 0 ? $" (+{job.Deps.Count} 依赖)" : "";
-                _activeSlots[workerIndex] = $"[W{workerIndex + 1}] {job.RelativePath}{depHint}";
+                Volatile.Write(ref _activeSlots[workerIndex], $"[W{workerIndex + 1}] {job.RelativePath}{depHint}");
                 onJobStarted?.Invoke(workerIndex, job, GetActiveItemsSnapshot());
 
                 if (proc is null || !proc.IsAlive)
@@ -153,7 +163,7 @@ public sealed class PythonWorkerPool : IAsyncDisposable
                 }
                 finally
                 {
-                    _activeSlots.TryRemove(workerIndex, out _);
+                    Volatile.Write(ref _activeSlots[workerIndex], null);
                 }
 
                 results.Add(res);
@@ -162,7 +172,7 @@ public sealed class PythonWorkerPool : IAsyncDisposable
         }
         finally
         {
-            _activeSlots.TryRemove(workerIndex, out _);
+            Volatile.Write(ref _activeSlots[workerIndex], null);
             if (proc is not null)
             {
                 await proc.ShutdownGracefullyAsync().ConfigureAwait(false);

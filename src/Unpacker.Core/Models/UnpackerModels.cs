@@ -97,6 +97,12 @@ public sealed record UnpackError(
     string Message
 );
 
+public sealed record UnpackLogEvent(
+    string Level,
+    string Source,
+    string Message
+);
+
 public sealed record UnpackProgressEvent(
     string Phase,
     int Completed,

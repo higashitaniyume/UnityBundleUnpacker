@@ -37,7 +37,8 @@ public interface IWwiseAudioService
         bool ignoreLoops,
         int maxConcurrency,
         Action<UnpackProgressEvent>? onProgress,
-        CancellationToken ct);
+        CancellationToken ct,
+        Action<UnpackLogEvent>? onLog = null);
 }
 
 public interface IUnpackOrchestrator
@@ -46,7 +47,8 @@ public interface IUnpackOrchestrator
         UnpackOptions options,
         ScanResult? precomputedScan = null,
         Action<UnpackProgressEvent>? onProgress = null,
-        CancellationToken ct = default);
+        CancellationToken ct = default,
+        Action<UnpackLogEvent>? onLog = null);
 }
 
 public interface IAssetBrowserService

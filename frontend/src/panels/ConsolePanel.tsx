@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Copy, Trash2 } from 'lucide-react';
+import { ArrowDownToLine, Copy, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useUnpackerStore, type ConsoleLogEntry } from '@/store/useUnpackerStore';
 
@@ -7,7 +7,18 @@ export function ConsolePanel() {
   const { consoleLogs, clearLogs } = useUnpackerStore();
   const [levelFilter, setLevelFilter] = useState<'all' | ConsoleLogEntry['level']>('all');
   const [query, setQuery] = useState('');
+  const [autoScroll, setAutoScroll] = useState(true);
   const bottomRef = useRef<HTMLDivElement>(null);
+
+  const levelCounts = useMemo(() => {
+    let ok = 0, warn = 0, err = 0;
+    for (const l of consoleLogs) {
+      if (l.level === 'ok') ok++;
+      else if (l.level === 'warn') warn++;
+      else if (l.level === 'err') err++;
+    }
+    return { ok, warn, err };
+  }, [consoleLogs]);
 
   const filteredLogs = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -19,8 +30,10 @@ export function ConsolePanel() {
   }, [consoleLogs, levelFilter, query]);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'auto' });
-  }, [filteredLogs.length]);
+    if (autoScroll) {
+      bottomRef.current?.scrollIntoView({ behavior: 'auto' });
+    }
+  }, [filteredLogs.length, autoScroll]);
 
   function copyLogs() {
     const text = filteredLogs.map((l) => `[${l.time}] [${l.source}] ${l.message}`).join('\n');
@@ -35,9 +48,9 @@ export function ConsolePanel() {
             [
               { id: 'all', label: `全部 (${consoleLogs.length})` },
               { id: 'info', label: 'Info' },
-              { id: 'ok', label: 'OK' },
-              { id: 'warn', label: 'Warn' },
-              { id: 'err', label: 'Err' },
+              { id: 'ok', label: `OK (${levelCounts.ok})` },
+              { id: 'warn', label: `Warn (${levelCounts.warn})` },
+              { id: 'err', label: `Err (${levelCounts.err})` },
             ] as const
           ).map((lv) => (
             <button
@@ -61,6 +74,17 @@ export function ConsolePanel() {
             onChange={(e) => setQuery(e.target.value)}
             placeholder="过滤日志..."
           />
+          <button
+            type="button"
+            onClick={() => setAutoScroll((v) => !v)}
+            className={`inline-flex h-5 items-center gap-1 rounded-xs px-1.5 cursor-pointer ${
+              autoScroll ? 'bg-primary/20 text-[var(--ide-focus)]' : 'hover:bg-accent hover:text-foreground'
+            }`}
+            title={autoScroll ? '自动滚动已开启（点击暂停）' : '自动滚动已暂停（点击开启）'}
+          >
+            <ArrowDownToLine className="h-3 w-3" aria-hidden="true" />
+            <span>跟随</span>
+          </button>
           <button
             type="button"
             onClick={copyLogs}

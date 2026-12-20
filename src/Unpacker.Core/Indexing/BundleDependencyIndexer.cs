@@ -174,7 +174,10 @@ public static class BundleDependencyIndexer
                     if (c % 15 == 0 || c == total || now - Interlocked.Read(ref lastTick) >= 140)
                     {
                         Interlocked.Exchange(ref lastTick, now);
-                        var activeList = activeIndexing.Values.Take(6).ToList();
+                        var activeSnapshot = activeIndexing.ToArray();
+                        var activeList = new List<string>(Math.Min(6, activeSnapshot.Length));
+                        for (int idx = 0; idx < activeSnapshot.Length && activeList.Count < 6; idx++)
+                            activeList.Add(activeSnapshot[idx].Value);
                         onProgress?.Invoke(new UnpackProgressEvent(
                             Phase: "index",
                             Completed: c,
@@ -186,7 +189,7 @@ public static class BundleDependencyIndexer
                             Message: $"正在索引依赖图 ({c}/{total})",
                             ProcessedBytes: pb,
                             TotalBytes: indexTotalBytes,
-                            ActiveWorkers: Math.Max(1, activeIndexing.Count),
+                            ActiveWorkers: Math.Max(1, activeSnapshot.Length),
                             ActiveItems: activeList.Count > 0 ? activeList : [cand.RelativePath],
                             Detail: $"CAB 与 m_Externals 解析: {cand.RelativePath}"
                         ));

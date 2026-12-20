@@ -2,11 +2,12 @@ import { Cpu, Monitor, Moon, Music, Sun } from 'lucide-react';
 import { useUnpackerStore } from '@/store/useUnpackerStore';
 
 interface StatusBarProps {
+  onOpenProgressPanel: () => void;
   onOpenRuntimePanel: () => void;
   onOpenProblemsPanel: () => void;
 }
 
-export function StatusBar({ onOpenRuntimePanel, onOpenProblemsPanel }: StatusBarProps) {
+export function StatusBar({ onOpenProgressPanel, onOpenRuntimePanel, onOpenProblemsPanel }: StatusBarProps) {
   const {
     env,
     scanResult,
@@ -15,8 +16,6 @@ export function StatusBar({ onOpenRuntimePanel, onOpenProblemsPanel }: StatusBar
     scanning,
     unpacking,
     decodingAudio,
-    progressBannerExpanded,
-    setProgressBannerExpanded,
     settings,
     patchSettings,
   } = useUnpackerStore();
@@ -54,20 +53,14 @@ export function StatusBar({ onOpenRuntimePanel, onOpenProblemsPanel }: StatusBar
       }}
     >
       <div className="flex items-center gap-3 min-w-0">
-        {isBusy ? (
-          <button
-            type="button"
-            onClick={() => setProgressBannerExpanded(!progressBannerExpanded)}
-            title="点击展开/收起顶部详细进度面板"
-            className="truncate font-medium text-left hover:underline cursor-pointer"
-          >
-            <span role="status" aria-live="polite">{statusText}</span>
-          </button>
-        ) : (
-          <span role="status" aria-live="polite" className="truncate font-medium">
-            {statusText}
-          </span>
-        )}
+        <button
+          type="button"
+          onClick={onOpenProgressPanel}
+          title="点击切换到底部「任务进度」面板"
+          className="truncate font-medium text-left hover:underline cursor-pointer"
+        >
+          <span role="status" aria-live="polite">{statusText}</span>
+        </button>
         {isBusy && (
           <progress
             className="ide-progress hidden sm:block shrink-0"

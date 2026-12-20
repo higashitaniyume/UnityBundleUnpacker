@@ -139,6 +139,16 @@ public sealed class WebViewRpcDispatcher
         catch (Exception ex)
         {
             _logger.LogError(ex, "RPC dispatch failed");
+            string firstFrame = ex.StackTrace?.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault() ?? "";
+            string detail = string.IsNullOrEmpty(firstFrame)
+                ? $"{ex.GetType().Name}: {ex.Message}"
+                : $"{ex.GetType().Name}: {ex.Message} ({firstFrame})";
+            postJsonToWebView(JsonSerializer.Serialize(new
+            {
+                type = "event",
+                @event = "log",
+                data = new UnpackLogEvent("err", "Host", detail)
+            }, JsonOpts));
             if (reqId is not null)
                 postJsonToWebView(JsonSerializer.Serialize(new { type = "response", id = reqId, result = (object?)null, error = ex.Message }, JsonOpts));
         }
@@ -203,7 +213,12 @@ public sealed class WebViewRpcDispatcher
 
         try
         {
-            return await _orchestrator.RunAsync(opts, _lastScan, ev => EmitThrottledProgress(ev, emitEvent), ct);
+            return await _orchestrator.RunAsync(
+                opts,
+                _lastScan,
+                ev => EmitThrottledProgress(ev, emitEvent),
+                ct,
+                log => emitEvent("log", log));
         }
         catch (OperationCanceledException)
         {
@@ -321,7 +336,8 @@ public sealed class WebViewRpcDispatcher
                 ignoreLoops,
                 Math.Clamp(Environment.ProcessorCount, 2, 8),
                 ev => EmitThrottledProgress(ev, emitEvent),
-                cts.Token);
+                cts.Token,
+                log => emitEvent("log", log));
 
             sw.Stop();
             int decodedOk = tracks.Count(t => t.Success);
