@@ -59,6 +59,13 @@ public sealed class VirtualHostResourceHandler
         string relPath = Uri.UnescapeDataString(uri.AbsolutePath).TrimStart('/');
         if (string.IsNullOrEmpty(relPath)) relPath = "index.html";
 
+        if (relPath.Equals("favicon.ico", StringComparison.OrdinalIgnoreCase))
+        {
+            e.Response = core.Environment.CreateWebResourceResponse(
+                new MemoryStream(Array.Empty<byte>()), 204, "No Content", "");
+            return;
+        }
+
         // 1. Check disk WebUI/ first (Debug / local override)
         string diskDir = Path.Combine(AppContext.BaseDirectory, "WebUI");
         string diskPath = Path.GetFullPath(Path.Combine(diskDir, relPath.Replace('/', Path.DirectorySeparatorChar)));

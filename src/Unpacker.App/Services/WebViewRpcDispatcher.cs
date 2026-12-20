@@ -177,23 +177,54 @@ public sealed class WebViewRpcDispatcher
             throw new InvalidOperationException("请指定输出目录。");
 
         _resourceHandler.PreviewRoot = opts.OutputDir;
-        _activeJobCts = new CancellationTokenSource();
-        var ct = _activeJobCts.Token;
+        var cts = new CancellationTokenSource();
+        if (Interlocked.CompareExchange(ref _activeJobCts, cts, null) is not null)
+        {
+            cts.Dispose();
+            throw new InvalidOperationException("已有解包任务正在运行，请先等待或取消。");
+        }
+        var ct = cts.Token;
 
         try
         {
             return await _orchestrator.RunAsync(opts, _lastScan, ev => EmitThrottledProgress(ev, emitEvent), ct);
         }
+        catch (OperationCanceledException)
+        {
+            return new UnpackSummary(
+                InputPath: opts.InputPath,
+                OutputDir: opts.OutputDir,
+                Cancelled: true,
+                ElapsedSeconds: 0,
+                BundlesTotal: 0,
+                BundlesProcessed: 0,
+                BundlesFailed: 0,
+                ChainedBundlesResolved: 0,
+                AudioTracksDecoded: 0,
+                AudioTracksFailed: 0,
+                ExportedCounts: new(),
+                SkippedCounts: new(),
+                AllUnityObjectTypes: new(),
+                ErrorCount: 0,
+                Errors: [],
+                AudioTracks: []
+            );
+        }
         finally
         {
-            _activeJobCts?.Dispose();
-            _activeJobCts = null;
+            var prev = Interlocked.Exchange(ref _activeJobCts, null);
+            prev?.Dispose();
         }
     }
 
     private object CancelJobDto()
     {
-        _activeJobCts?.Cancel();
+        var cts = Volatile.Read(ref _activeJobCts);
+        if (cts is not null)
+        {
+            try { cts.Cancel(); }
+            catch (ObjectDisposedException) { }
+        }
         return new { cancelled = true };
     }
 
@@ -345,7 +376,7 @@ public sealed class WebViewRpcDispatcher
     private void EmitThrottledProgress(UnpackProgressEvent ev, Action<string, object> emitEvent)
     {
         long now = Environment.TickCount64;
-        bool force = ev.Completed == 0 || ev.Completed >= ev.Total || ev.Phase is "done" or "discover";
+        bool force = ev.Completed == 0 || ev.Completed >= ev.Total || ev.Phase is "done" or "cancelled" or "discover";
         if (!force && now - Interlocked.Read(ref _lastProgressTickMs) < 120) return;
         Interlocked.Exchange(ref _lastProgressTickMs, now);
         emitEvent("progress", ev);

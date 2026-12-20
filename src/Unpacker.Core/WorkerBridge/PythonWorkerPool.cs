@@ -88,6 +88,7 @@ public sealed class PythonWorkerPool : IAsyncDisposable
         }
 
         await Task.WhenAll(tasks).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
         return results.OrderBy(r => r.JobId).ToList();
     }
 
@@ -157,8 +158,17 @@ public sealed class PythonWorkerPool : IAsyncDisposable
     private async Task<WorkerProcess> SpawnWorkerAsync(CancellationToken ct)
     {
         var wp = new WorkerProcess(_pythonExe, _workerScriptPath);
-        await wp.StartAndWaitReadyAsync(ct).ConfigureAwait(false);
-        return wp;
+        try
+        {
+            await wp.StartAndWaitReadyAsync(ct).ConfigureAwait(false);
+            return wp;
+        }
+        catch
+        {
+            wp.ForceKill();
+            wp.Dispose();
+            throw;
+        }
     }
 
     public ValueTask DisposeAsync()

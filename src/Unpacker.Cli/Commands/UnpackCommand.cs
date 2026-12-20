@@ -91,7 +91,7 @@ internal static class UnpackCommand
             {
                 summary = await orchestrator.RunAsync(opts, ct: ct);
                 Console.WriteLine(JsonSerializer.Serialize(summary, new JsonSerializerOptions { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase }));
-                return summary.ErrorCount == 0 ? 0 : 1;
+                return summary.Cancelled ? 130 : (summary.ErrorCount == 0 ? 0 : 1);
             }
 
             summary = await AnsiConsole.Progress()
@@ -123,7 +123,10 @@ internal static class UnpackCommand
                     }, ct: ct);
                 });
 
-            var table = new Table().Border(TableBorder.Rounded).Title($"[bold green]解包完成 ({summary.ElapsedSeconds:F2}s)[/]");
+            string title = summary.Cancelled
+                ? $"[bold yellow]解包已停止 ({summary.ElapsedSeconds:F2}s)[/]"
+                : $"[bold green]解包完成 ({summary.ElapsedSeconds:F2}s)[/]";
+            var table = new Table().Border(TableBorder.Rounded).Title(title);
             table.AddColumn("资源类型 / 指标");
             table.AddColumn(new TableColumn("数量").RightAligned());
 
@@ -138,7 +141,7 @@ internal static class UnpackCommand
 
             AnsiConsole.Write(table);
             AnsiConsole.MarkupLine($"[cyan]输出目录:[/] {Markup.Escape(summary.OutputDir)}");
-            return summary.ErrorCount == 0 ? 0 : 1;
+            return summary.Cancelled ? 130 : (summary.ErrorCount == 0 ? 0 : 1);
         });
 
         return cmd;

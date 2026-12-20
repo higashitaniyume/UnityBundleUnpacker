@@ -48,18 +48,19 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
         CancellationToken ct = default)
     {
         var sw = Stopwatch.StartNew();
-
-        var env = await _envManager.InspectAsync(options.CustomPythonPath, options.UseSystemPythonDirectly, ct).ConfigureAwait(false);
-        if (!env.ReadyToUnpack || env.ActivePythonPath is null || env.WorkerScriptPath is null)
-        {
-            throw new InvalidOperationException(env.StatusMessage);
-        }
-
-        Directory.CreateDirectory(options.OutputDir);
-
         string? stagingDir = null;
         try
         {
+            ct.ThrowIfCancellationRequested();
+
+            var env = await _envManager.InspectAsync(options.CustomPythonPath, options.UseSystemPythonDirectly, ct).ConfigureAwait(false);
+            if (!env.ReadyToUnpack || env.ActivePythonPath is null || env.WorkerScriptPath is null)
+            {
+                throw new InvalidOperationException(env.StatusMessage);
+            }
+
+            Directory.CreateDirectory(options.OutputDir);
+
             string effectiveInput = options.InputPath;
             ScanResult scan;
 
@@ -178,22 +179,35 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
             var extractedBanks = new List<string>();
             var allErrors = new List<UnpackError>();
             int failedBundles = 0;
+            var partialResults = new System.Collections.Concurrent.ConcurrentBag<WorkerJobResult>();
+            bool wasCancelled = false;
 
             onProgress?.Invoke(new UnpackProgressEvent("unpack", 0, jobs.Count, 0, 0, sw.Elapsed.TotalSeconds, null, $"正在启动 {Math.Min(options.MaxWorkers, Math.Max(1, jobs.Count))} 个 Python Worker..."));
 
-            await using var pool = new PythonWorkerPool(env.ActivePythonPath, env.WorkerScriptPath, options.MaxWorkers);
-            var workerResults = await pool.RunAllAsync(
-                jobs,
-                res =>
-                {
-                    int done = Interlocked.Increment(ref completedBundles);
-                    int exp = res.Exported.Values.Sum();
-                    int errs = res.Errors.Count;
-                    int totExp = Interlocked.Add(ref runningExported, exp);
-                    int totErr = Interlocked.Add(ref runningErrors, errs);
-                    onProgress?.Invoke(new UnpackProgressEvent("unpack", done, jobs.Count, totExp, totErr, sw.Elapsed.TotalSeconds, res.Bundle, $"正在解包 Bundle ({done}/{jobs.Count})"));
-                },
-                ct).ConfigureAwait(false);
+            List<WorkerJobResult> workerResults;
+            try
+            {
+                await using var pool = new PythonWorkerPool(env.ActivePythonPath, env.WorkerScriptPath, options.MaxWorkers);
+                workerResults = await pool.RunAllAsync(
+                    jobs,
+                    res =>
+                    {
+                        partialResults.Add(res);
+                        int done = Interlocked.Increment(ref completedBundles);
+                        int exp = res.Exported.Values.Sum();
+                        int errs = res.Errors.Count;
+                        int totExp = Interlocked.Add(ref runningExported, exp);
+                        int totErr = Interlocked.Add(ref runningErrors, errs);
+                        onProgress?.Invoke(new UnpackProgressEvent("unpack", done, jobs.Count, totExp, totErr, sw.Elapsed.TotalSeconds, res.Bundle, $"正在解包 Bundle ({done}/{jobs.Count})"));
+                    },
+                    ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                wasCancelled = true;
+                workerResults = partialResults.OrderBy(r => r.JobId).ToList();
+            }
+            if (ct.IsCancellationRequested) wasCancelled = true;
 
             foreach (var r in workerResults)
             {
@@ -213,7 +227,7 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
 
             // Decode Wwise (.bnk / .pck / .wem) audio via C# HIRC + vgmstream-cli
             var audioTracks = new List<AudioTrackManifestEntry>();
-            bool wantAudio = options.DecodeWwiseAudio && options.ExportTypes.Contains("Audio", StringComparer.OrdinalIgnoreCase);
+            bool wantAudio = !wasCancelled && options.DecodeWwiseAudio && options.ExportTypes.Contains("Audio", StringComparer.OrdinalIgnoreCase);
             var looseAudio = options.IncludeLooseAudio ? scan.LooseAudioFiles : [];
 
             if (wantAudio && (extractedBanks.Count > 0 || looseAudio.Count > 0))
@@ -221,15 +235,23 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
                 if (env.VgmstreamPath is not null)
                 {
                     onProgress?.Invoke(new UnpackProgressEvent("audio", 0, extractedBanks.Count + looseAudio.Count, runningExported, runningErrors, sw.Elapsed.TotalSeconds, null, "正在解析 Wwise SoundBank 并解码音频..."));
-                    audioTracks = await _audioService.DecodeAllAsync(
-                        extractedBanks,
-                        looseAudio,
-                        options.OutputDir,
-                        env.VgmstreamPath,
-                        options.IgnoreAudioLoops,
-                        Math.Min(options.MaxWorkers, 8),
-                        onProgress,
-                        ct).ConfigureAwait(false);
+                    try
+                    {
+                        audioTracks = await _audioService.DecodeAllAsync(
+                            extractedBanks,
+                            looseAudio,
+                            options.OutputDir,
+                            env.VgmstreamPath,
+                            options.IgnoreAudioLoops,
+                            Math.Min(options.MaxWorkers, 8),
+                            onProgress,
+                            ct).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        wasCancelled = true;
+                    }
+                    if (ct.IsCancellationRequested) wasCancelled = true;
 
                     int decodedOk = audioTracks.Count(t => t.Success);
                     if (decodedOk > 0)
@@ -249,7 +271,7 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
             var summary = new UnpackSummary(
                 InputPath: options.InputPath,
                 OutputDir: options.OutputDir,
-                Cancelled: false,
+                Cancelled: wasCancelled,
                 ElapsedSeconds: Math.Round(sw.Elapsed.TotalSeconds, 2),
                 BundlesTotal: jobs.Count,
                 BundlesProcessed: workerResults.Count,
@@ -265,14 +287,48 @@ public sealed class UnpackOrchestrator : IUnpackOrchestrator
                 AudioTracks: audioTracks
             );
 
-            await File.WriteAllTextAsync(
-                Path.Combine(options.OutputDir, "unpack_manifest.json"),
-                JsonSerializer.Serialize(summary, new JsonSerializerOptions { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase }),
-                Encoding.UTF8,
-                ct).ConfigureAwait(false);
+            if (!wasCancelled)
+            {
+                await File.WriteAllTextAsync(
+                    Path.Combine(options.OutputDir, "unpack_manifest.json"),
+                    JsonSerializer.Serialize(summary, new JsonSerializerOptions { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase }),
+                    Encoding.UTF8,
+                    CancellationToken.None).ConfigureAwait(false);
+            }
 
-            onProgress?.Invoke(new UnpackProgressEvent("done", jobs.Count, jobs.Count, allExported.Values.Sum(), allErrors.Count, sw.Elapsed.TotalSeconds, null, "全部解包完成"));
+            onProgress?.Invoke(new UnpackProgressEvent(
+                wasCancelled ? "cancelled" : "done",
+                workerResults.Count,
+                jobs.Count,
+                allExported.Values.Sum(),
+                allErrors.Count,
+                sw.Elapsed.TotalSeconds,
+                null,
+                wasCancelled ? "解包任务已停止" : "全部解包完成"));
             return summary;
+        }
+        catch (OperationCanceledException)
+        {
+            sw.Stop();
+            onProgress?.Invoke(new UnpackProgressEvent("cancelled", 0, 0, 0, 0, sw.Elapsed.TotalSeconds, null, "解包任务已停止"));
+            return new UnpackSummary(
+                InputPath: options.InputPath,
+                OutputDir: options.OutputDir,
+                Cancelled: true,
+                ElapsedSeconds: Math.Round(sw.Elapsed.TotalSeconds, 2),
+                BundlesTotal: 0,
+                BundlesProcessed: 0,
+                BundlesFailed: 0,
+                ChainedBundlesResolved: 0,
+                AudioTracksDecoded: 0,
+                AudioTracksFailed: 0,
+                ExportedCounts: new(),
+                SkippedCounts: new(),
+                AllUnityObjectTypes: new(),
+                ErrorCount: 0,
+                Errors: [],
+                AudioTracks: []
+            );
         }
         finally
         {

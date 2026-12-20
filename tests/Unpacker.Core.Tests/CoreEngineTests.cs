@@ -7,7 +7,9 @@ using UnityBundleUnpacker.Core.Audio;
 using UnityBundleUnpacker.Core.Browsing;
 using UnityBundleUnpacker.Core.Discovery;
 using UnityBundleUnpacker.Core.Indexing;
+using UnityBundleUnpacker.Core.Models;
 using UnityBundleUnpacker.Core.RuntimeEnv;
+using UnityBundleUnpacker.Core.Scheduling;
 using UnityBundleUnpacker.Core.Settings;
 using Xunit;
 
@@ -261,5 +263,30 @@ public class CoreEngineTests
     {
         var mgr = new PythonEnvironmentManager();
         Assert.EndsWith(Path.Combine("runtime", "python", "python.exe"), mgr.BundledPythonPath);
+    }
+
+    [Fact]
+    public async Task UnpackOrchestrator_ReturnsCompleteSummaryWhenCancelled()
+    {
+        var orchestrator = new UnpackOrchestrator(new PythonEnvironmentManager());
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        var opts = new UnpackOptions
+        {
+            InputPath = @"C:\nonexistent_input",
+            OutputDir = @"C:\nonexistent_output"
+        };
+
+        var summary = await orchestrator.RunAsync(opts, ct: cts.Token);
+
+        Assert.True(summary.Cancelled);
+        Assert.Equal(opts.InputPath, summary.InputPath);
+        Assert.Equal(opts.OutputDir, summary.OutputDir);
+        Assert.NotNull(summary.ExportedCounts);
+        Assert.NotNull(summary.SkippedCounts);
+        Assert.NotNull(summary.AllUnityObjectTypes);
+        Assert.NotNull(summary.Errors);
+        Assert.NotNull(summary.AudioTracks);
     }
 }

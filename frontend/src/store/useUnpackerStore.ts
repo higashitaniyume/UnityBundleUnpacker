@@ -504,9 +504,11 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
       eventsBound = true;
       bridge.on('progress', (d) => {
         const ev = d as UnpackProgressEvent;
-        set({ progress: ev });
-        if (ev.phase === 'done' || ev.completed === 0) {
-          if (ev.message) get().appendLog('info', ev.phase, ev.message);
+        if (get().unpacking || get().scanning) {
+          set({ progress: ev });
+        }
+        if (ev.phase === 'done' || ev.phase === 'cancelled' || ev.completed === 0) {
+          if (ev.message) get().appendLog(ev.phase === 'cancelled' ? 'warn' : 'info', ev.phase, ev.message);
         }
       });
       bridge.on('envLog', (d) => {
@@ -596,7 +598,7 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
 
   refreshBrowser: async () => {
     const { browserDir, browserCategory, browserQuery } = get();
-    if (!browserDir.trim() || !bridge.isHosted) return;
+    if (!browserDir?.trim() || !bridge.isHosted) return;
     try {
       const [cats, list] = await Promise.all([
         bridge.call<Record<string, number>>('browser.categories', { outputDir: browserDir }),
@@ -723,7 +725,7 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
     set({ unpacking: true, summary: null });
     get().appendLog('info', 'Unpack', `Starting unpack: ${inputPath} -> ${outputDir} (workers=${settings.maxWorkers})`);
     try {
-      const summary = await bridge.call<UnpackSummary>('unpack.start', {
+      const rawSummary = await bridge.call<Partial<UnpackSummary>>('unpack.start', {
         inputPath: inputPath.trim(),
         outputDir: outputDir.trim(),
         exportTypes: settings.exportTypes,
@@ -739,16 +741,50 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
         useSystemPythonDirectly: settings.useSystemPythonDirectly,
         onlyBundleIds,
       });
-      set({ summary, browserDir: summary.outputDir });
-      get().refreshBrowser();
+
+      const summary: UnpackSummary = {
+        inputPath: rawSummary?.inputPath ?? inputPath.trim(),
+        outputDir: rawSummary?.outputDir ?? outputDir.trim(),
+        cancelled: Boolean(rawSummary?.cancelled),
+        elapsedSeconds: rawSummary?.elapsedSeconds ?? 0,
+        bundlesTotal: rawSummary?.bundlesTotal ?? 0,
+        bundlesProcessed: rawSummary?.bundlesProcessed ?? 0,
+        bundlesFailed: rawSummary?.bundlesFailed ?? 0,
+        chainedBundlesResolved: rawSummary?.chainedBundlesResolved ?? 0,
+        audioTracksDecoded: rawSummary?.audioTracksDecoded ?? 0,
+        audioTracksFailed: rawSummary?.audioTracksFailed ?? 0,
+        exportedCounts: rawSummary?.exportedCounts ?? {},
+        skippedCounts: rawSummary?.skippedCounts ?? {},
+        allUnityObjectTypes: rawSummary?.allUnityObjectTypes ?? {},
+        errorCount: rawSummary?.errorCount ?? 0,
+        errors: rawSummary?.errors ?? [],
+        audioTracks: rawSummary?.audioTracks ?? [],
+      };
+
+      set({ summary, browserDir: summary.outputDir, progress: null });
+      if (summary.outputDir) get().refreshBrowser();
+
       const totalExported = Object.values(summary.exportedCounts).reduce((a, b) => a + b, 0);
-      get().appendLog(
-        summary.errorCount === 0 ? 'ok' : 'warn',
-        'Unpack',
-        `Completed in ${summary.elapsedSeconds}s | bundles=${summary.bundlesProcessed}/${summary.bundlesTotal} | chained=${summary.chainedBundlesResolved} | exported=${totalExported} | audio=${summary.audioTracksDecoded} | errors=${summary.errorCount}`
-      );
-      if (summary.errorCount === 0) toast.success(`解包完成：导出 ${totalExported} 个文件，0 错误`);
-      else toast.warning(`解包完成，存在 ${summary.errorCount} 条错误（见 Problems 面板）`);
+      if (summary.cancelled) {
+        get().appendLog(
+          'warn',
+          'Unpack',
+          `Cancelled after ${summary.elapsedSeconds}s | bundles=${summary.bundlesProcessed}/${summary.bundlesTotal} | exported=${totalExported} | errors=${summary.errorCount}`
+        );
+        toast.info(
+          totalExported > 0
+            ? `已停止解包（已导出的 ${totalExported} 个文件已保留在输出目录）`
+            : '已停止解包任务'
+        );
+      } else {
+        get().appendLog(
+          summary.errorCount === 0 ? 'ok' : 'warn',
+          'Unpack',
+          `Completed in ${summary.elapsedSeconds}s | bundles=${summary.bundlesProcessed}/${summary.bundlesTotal} | chained=${summary.chainedBundlesResolved} | exported=${totalExported} | audio=${summary.audioTracksDecoded} | errors=${summary.errorCount}`
+        );
+        if (summary.errorCount === 0) toast.success(`解包完成：导出 ${totalExported} 个文件，0 错误`);
+        else toast.warning(`解包完成，存在 ${summary.errorCount} 条错误（见问题诊断面板）`);
+      }
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       get().appendLog('err', 'Unpack', msg);
@@ -759,7 +795,11 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
   },
 
   cancelUnpack: async () => {
-    await bridge.call('unpack.cancel');
-    get().appendLog('warn', 'Unpack', 'Cancellation requested by user.');
+    try {
+      await bridge.call('unpack.cancel');
+      get().appendLog('warn', 'Unpack', 'Cancellation requested by user.');
+    } catch {
+      // ignore if job already finished
+    }
   },
 }));

@@ -11,12 +11,18 @@ export function StatusBar({ onOpenRuntimePanel, onOpenProblemsPanel }: StatusBar
   const isBusy = scanning || unpacking;
   const isDeterminate = progress !== null && progress.total > 0;
 
+  const exportedTotal = summary
+    ? Object.values(summary.exportedCounts ?? {}).reduce((a, b) => a + b, 0)
+    : 0;
+
   const statusText = scanning
     ? (progress?.message ?? 'Scanning...')
     : unpacking
       ? `${progress?.phase ?? 'unpack'}: ${progress?.completed ?? 0}/${progress?.total ?? 0} (${progress?.exportedFiles ?? 0} files)`
       : summary
-        ? `Done in ${summary.elapsedSeconds}s · ${Object.values(summary.exportedCounts).reduce((a, b) => a + b, 0)} exported`
+        ? summary.cancelled
+          ? `Stopped (${summary.elapsedSeconds ?? 0}s · ${exportedTotal} exported)`
+          : `Done in ${summary.elapsedSeconds ?? 0}s · ${exportedTotal} exported`
         : 'Ready';
 
   function cycleTheme() {
@@ -92,7 +98,7 @@ export function StatusBar({ onOpenRuntimePanel, onOpenProblemsPanel }: StatusBar
           title="切换主题 (自动 / 深色 / 浅色)"
         >
           {settings.theme === 'auto' ? <Monitor className="h-3 w-3" /> : settings.theme === 'dark' ? <Moon className="h-3 w-3" /> : <Sun className="h-3 w-3" />}
-          <span>{settings.theme === 'auto' ? 'Auto' : settings.theme === 'dark' ? 'Dark+' : 'Light+'}</span>
+          <span>{settings.theme === 'auto' ? 'Auto' : settings.theme === 'dark' ? 'Dark' : 'Light'}</span>
         </button>
       </div>
     </footer>

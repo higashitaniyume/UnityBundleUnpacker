@@ -343,12 +343,12 @@ export function InspectorPanel() {
 
       {summary && (
         <>
-          <SectionHeader title={`最近解包统计 (${summary.elapsedSeconds}s)`} />
-          <KV label="已处理包" value={`${summary.bundlesProcessed}/${summary.bundlesTotal}`} mono />
-          <KV label="链式解析" value={String(summary.chainedBundlesResolved)} mono />
-          <KV label="Wwise 解码" value={`${summary.audioTracksDecoded} (失败 ${summary.audioTracksFailed})`} mono />
-          <KV label="错误数" value={String(summary.errorCount)} mono />
-          {Object.entries(summary.exportedCounts).map(([k, v]) => (
+          <SectionHeader title={`${summary.cancelled ? '已停止解包统计' : '最近解包统计'} (${summary.elapsedSeconds ?? 0}s)`} />
+          <KV label="已处理包" value={`${summary.bundlesProcessed ?? 0}/${summary.bundlesTotal ?? 0}`} mono />
+          <KV label="链式解析" value={String(summary.chainedBundlesResolved ?? 0)} mono />
+          <KV label="Wwise 解码" value={`${summary.audioTracksDecoded ?? 0} (失败 ${summary.audioTracksFailed ?? 0})`} mono />
+          <KV label="错误数" value={String(summary.errorCount ?? 0)} mono />
+          {Object.entries(summary.exportedCounts ?? {}).map(([k, v]) => (
             <KV key={k} label={k} value={String(v)} mono />
           ))}
         </>
