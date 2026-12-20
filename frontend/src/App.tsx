@@ -258,6 +258,9 @@ export function App() {
     newWorkspaceDialogOpen,
     aboutDialogOpen,
     setNewWorkspaceDialogOpen,
+    openWorkspaceDialog,
+    closeWorkspaceDialog,
+    saveActiveWorkspaceNow,
     setAboutDialogOpen,
     pendingFocusPanel,
     clearPendingFocusPanel,
@@ -407,6 +410,14 @@ export function App() {
         return;
       }
       const busy = scanning || unpacking || decodingAudio;
+      if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        if (viewMode === 'workbench') {
+          if (workspace) void saveActiveWorkspaceNow();
+          else openWorkspaceDialog('save-session');
+        }
+        return;
+      }
       if (e.ctrlKey && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'n') {
         e.preventDefault();
         if (!busy) setNewWorkspaceDialogOpen(true);
@@ -447,6 +458,9 @@ export function App() {
     unpacking,
     decodingAudio,
     setNewWorkspaceDialogOpen,
+    openWorkspaceDialog,
+    saveActiveWorkspaceNow,
+    workspace,
     inputPath,
     outputDir,
     env?.readyToUnpack,
@@ -721,7 +735,7 @@ export function App() {
 
       <WindowResizeHandles />
       <DropOverlay visible={isDraggingFiles && viewMode === 'workbench'} />
-      <NewWorkspaceDialog open={newWorkspaceDialogOpen} onClose={() => setNewWorkspaceDialogOpen(false)} />
+      <NewWorkspaceDialog open={newWorkspaceDialogOpen} onClose={closeWorkspaceDialog} />
       <AboutDialog open={aboutDialogOpen} onClose={() => setAboutDialogOpen(false)} />
 
       <Toaster richColors position="bottom-right" theme={effectiveDark ? 'dark' : 'light'} />

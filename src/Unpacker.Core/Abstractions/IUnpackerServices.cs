@@ -77,4 +77,11 @@ public interface IWorkspaceService
     List<WorkspaceLogFileEntry> ListLogs(string logsDir);
     long ClearCache(string cacheDir);
     StreamWriter CreateTaskLogWriter(string logsDir, string taskKind, out string logFilePath);
+    string? WriteSessionLog(string logsDir, IReadOnlyList<string> lines, string taskKind = "session");
+    Task<WorkspaceMigrationResult> MigrateOutputDirectoryAsync(
+        string sourceOutputDir,
+        string targetOutputDir,
+        bool deleteSourceAfterCopy,
+        Action<int, int, string>? onProgress = null,
+        CancellationToken ct = default);
 }

@@ -293,6 +293,90 @@ public sealed partial class WorkspaceService : IWorkspaceService
         return new StreamWriter(fs, new UTF8Encoding(false)) { AutoFlush = true };
     }
 
+    public string? WriteSessionLog(string logsDir, IReadOnlyList<string> lines, string taskKind = "session")
+    {
+        if (string.IsNullOrWhiteSpace(logsDir) || lines.Count == 0) return null;
+        using var writer = CreateTaskLogWriter(logsDir, taskKind, out string path);
+        writer.WriteLine($"# UnityBundleUnpacker Session Log | {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
+        writer.WriteLine();
+        foreach (string line in lines)
+        {
+            writer.WriteLine(line);
+        }
+        return path;
+    }
+
+    public async Task<WorkspaceMigrationResult> MigrateOutputDirectoryAsync(
+        string sourceOutputDir,
+        string targetOutputDir,
+        bool deleteSourceAfterCopy,
+        Action<int, int, string>? onProgress = null,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(sourceOutputDir) || !Directory.Exists(sourceOutputDir))
+            return new WorkspaceMigrationResult(0, 0, false);
+
+        string srcFull = Path.GetFullPath(sourceOutputDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        string dstFull = Path.GetFullPath(targetOutputDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+        if (srcFull.Equals(dstFull, StringComparison.OrdinalIgnoreCase))
+            return new WorkspaceMigrationResult(0, 0, false);
+
+        // Guard against copying a directory into its own descendant
+        if (dstFull.StartsWith(srcFull + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("目标工作区不能位于当前临时输出目录内部。");
+
+        Directory.CreateDirectory(dstFull);
+
+        var files = Directory.EnumerateFiles(srcFull, "*", new EnumerationOptions
+        {
+            RecurseSubdirectories = true,
+            IgnoreInaccessible = true
+        }).ToList();
+
+        if (files.Count == 0)
+            return new WorkspaceMigrationResult(0, 0, false);
+
+        int copied = 0;
+        long bytes = 0;
+        foreach (string srcFile in files)
+        {
+            ct.ThrowIfCancellationRequested();
+            string rel = Path.GetRelativePath(srcFull, srcFile);
+            string dstFile = Path.Combine(dstFull, rel);
+            string? parent = Path.GetDirectoryName(dstFile);
+            if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+
+            await using (var s = new FileStream(srcFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 256 * 1024, useAsync: true))
+            await using (var d = new FileStream(dstFile, FileMode.Create, FileAccess.Write, FileShare.None, 256 * 1024, useAsync: true))
+            {
+                await s.CopyToAsync(d, 256 * 1024, ct).ConfigureAwait(false);
+                bytes += s.Length;
+            }
+            copied++;
+            if (copied % 25 == 0 || copied == files.Count)
+            {
+                onProgress?.Invoke(copied, files.Count, rel.Replace('\\', '/'));
+            }
+        }
+
+        bool deleted = false;
+        if (deleteSourceAfterCopy)
+        {
+            try
+            {
+                Directory.Delete(srcFull, recursive: true);
+                deleted = true;
+            }
+            catch
+            {
+                deleted = false;
+            }
+        }
+
+        return new WorkspaceMigrationResult(copied, bytes, deleted);
+    }
+
     private static string ResolveSafeSubdir(string rootDir, string rel, string fallback)
     {
         string clean = rel.Replace('/', Path.DirectorySeparatorChar).Trim().TrimStart(Path.DirectorySeparatorChar);

@@ -376,4 +376,41 @@ public class CoreEngineTests
             if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
         }
     }
+
+    [Fact]
+    public async Task WorkspaceService_MigratesOutputsAndArchivesSessionLogsSafely()
+    {
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"ubu_mig_{Guid.NewGuid():N}");
+        string srcOut = Path.Combine(tempRoot, "temp_out");
+        string wsDir = Path.Combine(tempRoot, "promoted_ws");
+        Directory.CreateDirectory(Path.Combine(srcOut, "Sprite"));
+        Directory.CreateDirectory(wsDir);
+        File.WriteAllBytes(Path.Combine(srcOut, "Sprite", "hero.png"), [137, 80, 78, 71, 1, 2, 3]);
+
+        try
+        {
+            var svc = new WorkspaceService();
+            var ws = svc.Create(wsDir, "Promoted");
+
+            // Guard against copying into own descendant
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                svc.MigrateOutputDirectoryAsync(srcOut, Path.Combine(srcOut, "nested"), false));
+
+            var res = await svc.MigrateOutputDirectoryAsync(srcOut, ws.OutputDir, deleteSourceAfterCopy: true);
+            Assert.Equal(1, res.CopiedFiles);
+            Assert.Equal(7, res.CopiedBytes);
+            Assert.True(res.SourceDeleted);
+            Assert.False(Directory.Exists(srcOut));
+            Assert.True(File.Exists(Path.Combine(ws.OutputDir, "Sprite", "hero.png")));
+
+            string? logPath = svc.WriteSessionLog(ws.LogsDir, ["[14:00:00] [INFO] [Test] line 1"], "session");
+            Assert.NotNull(logPath);
+            Assert.True(File.Exists(logPath));
+            Assert.Contains("line 1", File.ReadAllText(logPath));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+        }
+    }
 }

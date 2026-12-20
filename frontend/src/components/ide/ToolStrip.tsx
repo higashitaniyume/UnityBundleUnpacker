@@ -1,4 +1,4 @@
-import { ExternalLink, FileArchive, FileBox, FolderKanban, FolderOpen, Home, Play, RotateCcw, Search, Square } from 'lucide-react';
+import { ExternalLink, FileArchive, FileBox, FolderKanban, FolderOpen, Home, Loader2, Play, RotateCcw, Save, Search, Square, X } from 'lucide-react';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { bridge } from '@/lib/bridge';
 import { useUnpackerStore } from '@/store/useUnpackerStore';
@@ -13,6 +13,7 @@ const toolBtnCls =
 export function ToolStrip({ onResetLayout }: ToolStripProps) {
   const {
     workspace,
+    pendingWorkspaceSave,
     inputPath,
     outputDir,
     scanResult,
@@ -21,6 +22,8 @@ export function ToolStrip({ onResetLayout }: ToolStripProps) {
     decodingAudio,
     env,
     autoScanOnSelect,
+    openWorkspaceDialog,
+    cancelPendingWorkspaceSave,
     setInputPath,
     setOutputDir,
     pickFolderAndOpen,
@@ -69,7 +72,7 @@ export function ToolStrip({ onResetLayout }: ToolStripProps) {
         <TooltipContent>返回欢迎界面</TooltipContent>
       </Tooltip>
 
-      {workspace && (
+      {workspace ? (
         <Tooltip>
           <TooltipTrigger asChild>
             <button
@@ -82,6 +85,40 @@ export function ToolStrip({ onResetLayout }: ToolStripProps) {
             </button>
           </TooltipTrigger>
           <TooltipContent>工作区根目录：{workspace.rootDir}（点击在资源管理器中打开）</TooltipContent>
+        </Tooltip>
+      ) : pendingWorkspaceSave ? (
+        <div className="inline-flex h-6 max-w-[190px] items-center gap-1 rounded-xs border border-sky-500/45 bg-sky-500/15 pl-2 pr-1 text-[11px] font-medium text-sky-400 shrink-0">
+          <Loader2 className="h-3 w-3 animate-spin shrink-0" aria-hidden="true" />
+          <span className="truncate" title={`任务结束后自动保存到：${pendingWorkspaceSave.rootDir}`}>
+            待保存 → {pendingWorkspaceSave.manifest.name}
+          </span>
+          <button
+            type="button"
+            onClick={() => cancelPendingWorkspaceSave()}
+            title="取消预约保存"
+            aria-label="取消预约保存"
+            className="inline-flex h-4 w-4 items-center justify-center rounded-xs hover:bg-sky-500/25 cursor-pointer shrink-0"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </div>
+      ) : (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <button
+              type="button"
+              onClick={() => openWorkspaceDialog('save-session')}
+              className="inline-flex h-6 items-center gap-1 rounded-xs border border-amber-500/45 bg-amber-500/12 px-2 text-[11px] font-medium text-amber-400 hover:bg-amber-500/20 cursor-pointer shrink-0"
+            >
+              <Save className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span>保存到工作区</span>
+            </button>
+          </TooltipTrigger>
+          <TooltipContent>
+            {unpacking || decodingAudio
+              ? '当前为临时会话：现在即可预约保存到工作区，任务结束后自动迁入全部输出与日志 (Ctrl+S)'
+              : '当前为临时会话：一键将配置、日志与已解包输出保存到独立工作区 (Ctrl+S)'}
+          </TooltipContent>
         </Tooltip>
       )}
 

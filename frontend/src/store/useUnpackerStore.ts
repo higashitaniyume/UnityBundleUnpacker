@@ -16,6 +16,8 @@ import {
   type UnpackSummary,
   type WindowStatePayload,
   type WorkspaceInfo,
+  type WorkspacePromotedEvent,
+  type WorkspacePromoteResult,
   type WorkspaceUnpackConfig,
 } from '@/lib/bridge';
 import { suggestOutputDir } from '@/lib/utils';
@@ -134,6 +136,15 @@ interface OpenInputOptions {
   autoScan?: boolean;
   enterWorkbench?: boolean;
   outputDirOverride?: string | null;
+  allowTemporary?: boolean;
+}
+
+export type WorkspaceDialogMode = 'create' | 'open-source' | 'save-session' | null;
+
+export interface PendingOpenSource {
+  path: string;
+  meta: PathInspectResult | null;
+  opts: OpenInputOptions;
 }
 
 interface UnpackerState {
@@ -145,6 +156,9 @@ interface UnpackerState {
 
   // Modals & Active Workspace
   newWorkspaceDialogOpen: boolean;
+  workspaceDialogMode: WorkspaceDialogMode;
+  pendingOpenSource: PendingOpenSource | null;
+  pendingWorkspaceSave: WorkspaceInfo | null;
   aboutDialogOpen: boolean;
   workspace: WorkspaceInfo | null;
 
@@ -193,13 +207,25 @@ interface UnpackerState {
   clearLogs: () => void;
   setAutoScanOnSelect: (enabled: boolean) => void;
   setNewWorkspaceDialogOpen: (open: boolean) => void;
+  openWorkspaceDialog: (mode: Exclude<WorkspaceDialogMode, null>) => void;
+  closeWorkspaceDialog: () => void;
+  continuePendingSourceAsTemporary: () => Promise<boolean>;
   setAboutDialogOpen: (open: boolean) => void;
   enterWorkbench: (focusPanel?: string) => void;
   clearPendingFocusPanel: () => void;
   showWelcome: () => void;
 
   createWorkspace: (params: { targetDir: string; name?: string; subfolderName?: string }) => Promise<boolean>;
-  openWorkspace: (pathOrManifestFile: string) => Promise<boolean>;
+  openWorkspace: (pathOrManifestFile: string, options?: { skipAutoScan?: boolean }) => Promise<boolean>;
+  promoteSessionToWorkspace: (params: {
+    targetDir: string;
+    name?: string;
+    subfolderName?: string;
+    copyExistingOutputs: boolean;
+    deleteSourceAfterCopy: boolean;
+  }) => Promise<boolean>;
+  cancelPendingWorkspaceSave: () => Promise<void>;
+  saveActiveWorkspaceNow: () => Promise<void>;
   pickWorkspaceFolderAndOpen: () => Promise<void>;
   pickWorkspaceManifestAndOpen: () => Promise<void>;
   closeWorkspace: () => Promise<void>;
@@ -277,6 +303,9 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
   windowActive: true,
 
   newWorkspaceDialogOpen: false,
+  workspaceDialogMode: null,
+  pendingOpenSource: null,
+  pendingWorkspaceSave: null,
   aboutDialogOpen: false,
   workspace: null,
 
@@ -328,7 +357,32 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
 
   setAutoScanOnSelect: (enabled) => set({ autoScanOnSelect: enabled }),
 
-  setNewWorkspaceDialogOpen: (open) => set({ newWorkspaceDialogOpen: open }),
+  setNewWorkspaceDialogOpen: (open) =>
+    set({
+      newWorkspaceDialogOpen: open,
+      workspaceDialogMode: open ? 'create' : null,
+      ...(open ? {} : { pendingOpenSource: null }),
+    }),
+
+  openWorkspaceDialog: (mode) =>
+    set({
+      newWorkspaceDialogOpen: true,
+      workspaceDialogMode: mode,
+    }),
+
+  closeWorkspaceDialog: () =>
+    set({
+      newWorkspaceDialogOpen: false,
+      workspaceDialogMode: null,
+      pendingOpenSource: null,
+    }),
+
+  continuePendingSourceAsTemporary: async () => {
+    const pending = get().pendingOpenSource;
+    set({ newWorkspaceDialogOpen: false, workspaceDialogMode: null, pendingOpenSource: null });
+    if (!pending) return false;
+    return await get().openInputSource(pending.path, { ...pending.opts, allowTemporary: true });
+  },
 
   setAboutDialogOpen: (open) => set({ aboutDialogOpen: open }),
 
@@ -345,6 +399,7 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
   createWorkspace: async ({ targetDir, name, subfolderName }) => {
     if (!bridge.isHosted) return false;
     try {
+      const pending = get().pendingOpenSource;
       const cfg = buildWorkspaceConfig(get().settings, get().decryptPluginPath);
       const ws = await bridge.call<WorkspaceInfo>('workspace.create', {
         targetDir,
@@ -356,10 +411,14 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
         rootDir: ws.rootDir,
         name: ws.manifest.name,
         lastOpenedUtc: new Date().toISOString(),
-        lastInputPath: ws.manifest.inputPath,
+        lastInputPath: pending?.path ?? ws.manifest.inputPath,
       });
       set({
         workspace: ws,
+        pendingWorkspaceSave: null,
+        newWorkspaceDialogOpen: false,
+        workspaceDialogMode: null,
+        pendingOpenSource: null,
         inputPath: '',
         inputMeta: null,
         outputDir: ws.outputDir,
@@ -392,6 +451,10 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
       });
       toast.success(`工作区「${ws.manifest.name}」已创建`);
       await get().refreshBrowser();
+
+      if (pending) {
+        await get().openInputSource(pending.path, { ...pending.opts, allowTemporary: true });
+      }
       return true;
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -401,11 +464,12 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
     }
   },
 
-  openWorkspace: async (pathOrManifestFile) => {
+  openWorkspace: async (pathOrManifestFile, options = {}) => {
     if (!bridge.isHosted) return false;
     const cleaned = pathOrManifestFile.trim().replace(/^"+|"+$/g, '');
     if (!cleaned) return false;
     try {
+      const pending = get().pendingOpenSource;
       const ws = await bridge.call<WorkspaceInfo>('workspace.open', { path: cleaned });
       const curSettings = get().settings;
       const wsCfg = ws.manifest.config;
@@ -422,18 +486,22 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
         autoResolveSingleBundleDeps: wsCfg?.autoResolveSingleBundleDeps ?? curSettings.autoResolveSingleBundleDeps,
         lastWorkspaceDir: ws.rootDir,
         lastOutputDir: ws.outputDir,
-        lastInputPath: ws.manifest.inputPath ?? curSettings.lastInputPath,
+        lastInputPath: pending?.path ?? ws.manifest.inputPath ?? curSettings.lastInputPath,
         recentWorkspaces: upsertRecentWorkspace(curSettings.recentWorkspaces ?? [], {
           rootDir: ws.rootDir,
           name: ws.manifest.name,
           lastOpenedUtc: new Date().toISOString(),
-          lastInputPath: ws.manifest.inputPath,
+          lastInputPath: pending?.path ?? ws.manifest.inputPath,
         }),
       };
 
-      const savedInput = ws.manifest.inputPath?.trim() ?? '';
+      const savedInput = pending ? '' : (ws.manifest.inputPath?.trim() ?? '');
       set({
         workspace: ws,
+        pendingWorkspaceSave: null,
+        newWorkspaceDialogOpen: false,
+        workspaceDialogMode: null,
+        pendingOpenSource: null,
         settings: mergedSettings,
         decryptPluginPath: wsCfg?.decryptPluginPath ?? '',
         inputPath: savedInput,
@@ -459,13 +527,15 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
           },
         ],
         viewMode: 'workbench',
-        pendingFocusPanel: savedInput ? 'grid' : 'outputs',
+        pendingFocusPanel: pending || savedInput ? 'grid' : 'outputs',
       });
       schedulePersist(mergedSettings);
       toast.success(`已打开工作区「${ws.manifest.name}」`);
       await get().refreshBrowser();
 
-      if (savedInput && get().autoScanOnSelect) {
+      if (pending) {
+        await get().openInputSource(pending.path, { ...pending.opts, allowTemporary: true });
+      } else if (!options.skipAutoScan && savedInput && get().autoScanOnSelect) {
         try {
           const meta = await bridge.call<PathInspectResult>('shell.inspectPath', { path: savedInput });
           if (meta.exists) {
@@ -484,6 +554,104 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
       get().appendLog('err', 'Workspace', msg);
       toast.error(msg);
       return false;
+    }
+  },
+
+  promoteSessionToWorkspace: async ({ targetDir, name, subfolderName, copyExistingOutputs, deleteSourceAfterCopy }) => {
+    if (!bridge.isHosted) return false;
+    try {
+      const { inputPath, outputDir, settings, decryptPluginPath, consoleLogs } = get();
+      const cfg = buildWorkspaceConfig(settings, decryptPluginPath);
+      const formattedLogs = consoleLogs.map((l) => `[${l.time}] [${l.level.toUpperCase()}] [${l.source}] ${l.message}`);
+
+      const res = await bridge.call<WorkspacePromoteResult>('workspace.promoteSession', {
+        targetDir,
+        name: name || null,
+        subfolderName: subfolderName || null,
+        inputPath: inputPath.trim() || null,
+        sourceOutputDir: outputDir.trim() || null,
+        config: cfg,
+        copyExistingOutputs,
+        deleteSourceAfterCopy,
+        sessionLogs: formattedLogs,
+      });
+
+      const nextRecentWs = upsertRecentWorkspace(get().settings.recentWorkspaces ?? [], {
+        rootDir: res.workspace.rootDir,
+        name: res.workspace.manifest.name,
+        lastOpenedUtc: new Date().toISOString(),
+        lastInputPath: inputPath.trim() || null,
+      });
+
+      if (res.deferred) {
+        set({
+          pendingWorkspaceSave: res.workspace,
+          newWorkspaceDialogOpen: false,
+          workspaceDialogMode: null,
+        });
+        get().patchSettings({
+          lastWorkspaceDir: res.workspace.rootDir,
+          recentWorkspaces: nextRecentWs,
+        });
+        toast.info(`已预约保存到工作区「${res.workspace.manifest.name}」，当前任务结束后将自动迁入全部输出`);
+        return true;
+      }
+
+      set({
+        workspace: res.workspace,
+        pendingWorkspaceSave: null,
+        newWorkspaceDialogOpen: false,
+        workspaceDialogMode: null,
+        outputDir: res.workspace.outputDir,
+        browserDir: res.workspace.outputDir,
+        selectedFile: null,
+        selectedOutputFolder: null,
+      });
+      get().patchSettings({
+        lastWorkspaceDir: res.workspace.rootDir,
+        lastOutputDir: res.workspace.outputDir,
+        recentWorkspaces: nextRecentWs,
+      });
+      get().appendLog(
+        'ok',
+        'Workspace',
+        `临时会话已保存到工作区 "${res.workspace.manifest.name}" (${res.workspace.rootDir}，迁入 ${res.migratedFiles} 个文件)`
+      );
+      toast.success(
+        res.migratedFiles > 0
+          ? `已保存到工作区「${res.workspace.manifest.name}」（已迁入 ${res.migratedFiles} 个文件）`
+          : `已保存到工作区「${res.workspace.manifest.name}」`
+      );
+      await get().refreshBrowser();
+      return true;
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      get().appendLog('err', 'Workspace', msg);
+      toast.error(msg);
+      return false;
+    }
+  },
+
+  cancelPendingWorkspaceSave: async () => {
+    if (bridge.isHosted) {
+      await bridge.call('workspace.cancelPendingPromotion').catch(() => {});
+    }
+    set({ pendingWorkspaceSave: null });
+    toast.info('已取消预约保存到工作区');
+  },
+
+  saveActiveWorkspaceNow: async () => {
+    const ws = get().workspace;
+    if (!ws || !bridge.isHosted) return;
+    try {
+      await bridge.call('workspace.save', {
+        inputPath: get().inputPath.trim() || null,
+        config: buildWorkspaceConfig(get().settings, get().decryptPluginPath),
+      });
+      toast.success(`工作区「${ws.manifest.name}」状态已保存到 ubu.json`);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      toast.error(msg);
     }
   },
 
@@ -514,6 +682,7 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
     }
     set({
       workspace: null,
+      pendingWorkspaceSave: null,
       inputPath: '',
       inputMeta: null,
       outputDir: '',
@@ -698,6 +867,16 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
     }
 
     const activeWs = get().workspace;
+    // Option B: When no workspace is open and caller did not explicitly choose Temporary Session,
+    // prompt user to create/select a clean workspace (with one-click Temporary Session fallback).
+    if (!activeWs && !opts.allowTemporary && bridge.isHosted) {
+      set({
+        pendingOpenSource: { path: resolvedPath, meta, opts },
+        newWorkspaceDialogOpen: true,
+        workspaceDialogMode: 'open-source',
+      });
+      return true;
+    }
     const nextOut = activeWs
       ? activeWs.outputDir
       : opts.outputDirOverride?.trim() || suggestOutputDir(resolvedPath);
@@ -903,6 +1082,31 @@ export const useUnpackerStore = create<UnpackerState>((set, get) => ({
         if (p) {
           get().handleDroppedPaths([p]);
         }
+      });
+      bridge.on('workspacePromoted', (d) => {
+        const ev = d as WorkspacePromotedEvent;
+        if (!ev?.workspace) return;
+        const nextRecentWs = upsertRecentWorkspace(get().settings.recentWorkspaces ?? [], {
+          rootDir: ev.workspace.rootDir,
+          name: ev.workspace.manifest.name,
+          lastOpenedUtc: new Date().toISOString(),
+          lastInputPath: get().inputPath.trim() || null,
+        });
+        set({
+          workspace: ev.workspace,
+          pendingWorkspaceSave: null,
+          outputDir: ev.workspace.outputDir,
+          browserDir: ev.workspace.outputDir,
+          selectedFile: null,
+          selectedOutputFolder: null,
+        });
+        get().patchSettings({
+          lastWorkspaceDir: ev.workspace.rootDir,
+          lastOutputDir: ev.workspace.outputDir,
+          recentWorkspaces: nextRecentWs,
+        });
+        toast.success(`任务完成并已自动保存到工作区「${ev.workspace.manifest.name}」（迁入 ${ev.migratedFiles} 个文件）`);
+        void get().refreshBrowser();
       });
     }
 

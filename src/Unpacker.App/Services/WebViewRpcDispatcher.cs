@@ -37,8 +37,17 @@ public sealed class WebViewRpcDispatcher
     private readonly AppLaunchContext _launchContext;
     private readonly ILogger<WebViewRpcDispatcher> _logger;
 
+    private sealed record PendingWorkspacePromotion(
+        WorkspaceInfo Workspace,
+        string? SourceOutputDir,
+        bool CopyExistingOutputs,
+        bool DeleteSourceAfterCopy,
+        List<string> SessionLogsSnapshot
+    );
+
     private ScanResult? _lastScan;
     private WorkspaceInfo? _activeWorkspace;
+    private PendingWorkspacePromotion? _pendingPromotion;
     private CancellationTokenSource? _activeJobCts;
     private long _lastProgressTickMs;
     private string? _lastProgressPhase;
@@ -113,6 +122,8 @@ public sealed class WebViewRpcDispatcher
                 "workspace.open" => OpenWorkspace(param),
                 "workspace.close" => CloseWorkspace(),
                 "workspace.save" => SaveWorkspaceState(param),
+                "workspace.promoteSession" => await PromoteSessionToWorkspaceAsync(param, EmitEvent),
+                "workspace.cancelPendingPromotion" => CancelPendingPromotion(),
                 "workspace.listLogs" => ListWorkspaceLogs(param),
                 "workspace.clearCache" => ClearWorkspaceCache(param),
                 "window.getState" => GetWindowState(owner),
@@ -238,6 +249,7 @@ public sealed class WebViewRpcDispatcher
         StreamWriter? logWriter = null;
         string? logFilePath = null;
         var logLock = new Lock();
+        var liveLogBuffer = activeWs is null ? new List<string>() : null;
         if (activeWs is not null)
         {
             try
@@ -259,12 +271,20 @@ public sealed class WebViewRpcDispatcher
         void EmitAndPersistLog(UnpackLogEvent log)
         {
             emitEvent("log", log);
+            string formatted = $"[{DateTime.Now:HH:mm:ss}] [{log.Level.ToUpperInvariant()}] [{log.Source}] {log.Message}";
             if (logWriter is not null)
             {
                 lock (logLock)
                 {
-                    try { logWriter.WriteLine($"[{DateTime.Now:HH:mm:ss}] [{log.Level.ToUpperInvariant()}] [{log.Source}] {log.Message}"); }
+                    try { logWriter.WriteLine(formatted); }
                     catch { }
+                }
+            }
+            else if (liveLogBuffer is not null)
+            {
+                lock (logLock)
+                {
+                    if (liveLogBuffer.Count < 4000) liveLogBuffer.Add(formatted);
                 }
             }
         }
@@ -299,6 +319,30 @@ public sealed class WebViewRpcDispatcher
                     _workspaceService.SaveManifest(activeWs);
                 }
                 catch { }
+            }
+            else
+            {
+                var promoted = await FinalizePendingPromotionAsync(
+                    opts.OutputDir,
+                    opts.InputPath,
+                    liveLogBuffer,
+                    new WorkspaceLastRunSnapshot(
+                        CompletedUtc: DateTime.UtcNow.ToString("O"),
+                        TaskKind: "unpack",
+                        Cancelled: summary.Cancelled,
+                        ElapsedSeconds: summary.ElapsedSeconds,
+                        BundlesProcessed: summary.BundlesProcessed,
+                        BundlesTotal: summary.BundlesTotal,
+                        ExportedTotal: summary.ExportedCounts.Values.Sum(),
+                        AudioDecoded: summary.AudioTracksDecoded,
+                        ErrorCount: summary.ErrorCount,
+                        LogFileName: null
+                    ),
+                    emitEvent);
+                if (promoted is not null)
+                {
+                    summary = summary with { OutputDir = promoted.OutputDir };
+                }
             }
 
             return summary;
@@ -421,6 +465,7 @@ public sealed class WebViewRpcDispatcher
         StreamWriter? logWriter = null;
         string? logFilePath = null;
         var logLock = new Lock();
+        var liveAudioLogs = activeWs is null ? new List<string>() : null;
         if (activeWs is not null)
         {
             try
@@ -440,12 +485,20 @@ public sealed class WebViewRpcDispatcher
         void EmitAndPersistAudioLog(UnpackLogEvent log)
         {
             emitEvent("log", log);
+            string formatted = $"[{DateTime.Now:HH:mm:ss}] [{log.Level.ToUpperInvariant()}] [{log.Source}] {log.Message}";
             if (logWriter is not null)
             {
                 lock (logLock)
                 {
-                    try { logWriter.WriteLine($"[{DateTime.Now:HH:mm:ss}] [{log.Level.ToUpperInvariant()}] [{log.Source}] {log.Message}"); }
+                    try { logWriter.WriteLine(formatted); }
                     catch { }
+                }
+            }
+            else if (liveAudioLogs is not null)
+            {
+                lock (logLock)
+                {
+                    if (liveAudioLogs.Count < 4000) liveAudioLogs.Add(formatted);
                 }
             }
         }
@@ -469,6 +522,27 @@ public sealed class WebViewRpcDispatcher
             EmitThrottledProgress(
                 new UnpackProgressEvent("done", tracks.Count, tracks.Count, decodedOk, failed, sw.Elapsed.TotalSeconds, null, $"Wwise 音频解码完成（成功 {decodedOk}，失败 {failed}）"),
                 emitEvent);
+
+            if (activeWs is null)
+            {
+                await FinalizePendingPromotionAsync(
+                    outputDir,
+                    null,
+                    liveAudioLogs,
+                    new WorkspaceLastRunSnapshot(
+                        CompletedUtc: DateTime.UtcNow.ToString("O"),
+                        TaskKind: "audio_decode",
+                        Cancelled: false,
+                        ElapsedSeconds: Math.Round(sw.Elapsed.TotalSeconds, 2),
+                        BundlesProcessed: 0,
+                        BundlesTotal: 0,
+                        ExportedTotal: decodedOk,
+                        AudioDecoded: decodedOk,
+                        ErrorCount: failed,
+                        LogFileName: null
+                    ),
+                    emitEvent);
+            }
 
             return new
             {
@@ -687,8 +761,150 @@ public sealed class WebViewRpcDispatcher
     private object CloseWorkspace()
     {
         _activeWorkspace = null;
+        Interlocked.Exchange(ref _pendingPromotion, null);
         _lastScan = null;
         return new { closed = true };
+    }
+
+    private object CancelPendingPromotion()
+    {
+        Interlocked.Exchange(ref _pendingPromotion, null);
+        return new { ok = true };
+    }
+
+    private async Task<object> PromoteSessionToWorkspaceAsync(JsonElement param, Action<string, object> emitEvent)
+    {
+        string targetDir = GetString(param, "targetDir") ?? "";
+        string? name = GetString(param, "name");
+        string? subfolderName = GetString(param, "subfolderName");
+        string? inputPath = GetString(param, "inputPath");
+        string? sourceOutputDir = GetString(param, "sourceOutputDir");
+        bool copyExisting = true;
+        if (param.ValueKind == JsonValueKind.Object && param.TryGetProperty("copyExistingOutputs", out var ceEl) && ceEl.ValueKind is JsonValueKind.True or JsonValueKind.False)
+            copyExisting = ceEl.GetBoolean();
+        bool deleteSource = GetBool(param, "deleteSourceAfterCopy");
+
+        WorkspaceUnpackConfig? config = null;
+        if (param.ValueKind == JsonValueKind.Object && param.TryGetProperty("config", out var cfgEl) && cfgEl.ValueKind == JsonValueKind.Object)
+            config = JsonSerializer.Deserialize<WorkspaceUnpackConfig>(cfgEl.GetRawText(), JsonOpts);
+
+        var sessionLogs = new List<string>();
+        if (param.ValueKind == JsonValueKind.Object && param.TryGetProperty("sessionLogs", out var logsEl) && logsEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var el in logsEl.EnumerateArray())
+            {
+                string? line = el.GetString();
+                if (!string.IsNullOrEmpty(line)) sessionLogs.Add(line);
+            }
+        }
+
+        // Guard before creating target folder if source output would contain target
+        var ws = _workspaceService.Create(targetDir, name, subfolderName, config);
+        ws.Manifest.InputPath = string.IsNullOrWhiteSpace(inputPath) ? null : inputPath;
+        _workspaceService.SaveManifest(ws);
+
+        bool jobActive = Volatile.Read(ref _activeJobCts) is not null;
+        if (jobActive)
+        {
+            Interlocked.Exchange(ref _pendingPromotion, new PendingWorkspacePromotion(ws, sourceOutputDir, copyExisting, deleteSource, sessionLogs));
+            emitEvent("log", new UnpackLogEvent("info", "Workspace", $"已预约保存到工作区「{ws.Manifest.Name}」({ws.RootDir})，当前任务结束后将自动迁入全部输出与日志。"));
+            return new
+            {
+                workspace = ws,
+                deferred = true,
+                migratedFiles = 0,
+                migratedBytes = 0L,
+                sourceDeleted = false
+            };
+        }
+
+        WorkspaceMigrationResult mig = new(0, 0, false);
+        if (copyExisting && !string.IsNullOrWhiteSpace(sourceOutputDir) && Directory.Exists(sourceOutputDir))
+        {
+            emitEvent("log", new UnpackLogEvent("info", "Workspace", $"正在将临时输出目录迁入工作区 {ws.OutputDir}..."));
+            mig = await _workspaceService.MigrateOutputDirectoryAsync(
+                sourceOutputDir,
+                ws.OutputDir,
+                deleteSource,
+                (done, total, rel) => emitEvent("progress", new UnpackProgressEvent("stage", done, total, done, 0, 0, rel, $"正在迁移已解包文件 ({done}/{total})")));
+        }
+
+        if (sessionLogs.Count > 0)
+        {
+            _workspaceService.WriteSessionLog(ws.LogsDir, sessionLogs, "session");
+        }
+
+        _activeWorkspace = ws;
+        _resourceHandler.PreviewRoot = ws.OutputDir;
+        _workspaceService.SaveManifest(ws);
+
+        return new
+        {
+            workspace = ws,
+            deferred = false,
+            migratedFiles = mig.CopiedFiles,
+            migratedBytes = mig.CopiedBytes,
+            sourceDeleted = mig.SourceDeleted
+        };
+    }
+
+    private async Task<WorkspaceInfo?> FinalizePendingPromotionAsync(
+        string fallbackSourceOutputDir,
+        string? inputPath,
+        List<string>? liveTaskLogs,
+        WorkspaceLastRunSnapshot lastRun,
+        Action<string, object> emitEvent)
+    {
+        var pending = Interlocked.Exchange(ref _pendingPromotion, null);
+        if (pending is null) return null;
+
+        try
+        {
+            var ws = pending.Workspace;
+            string srcOut = !string.IsNullOrWhiteSpace(pending.SourceOutputDir) ? pending.SourceOutputDir : fallbackSourceOutputDir;
+            WorkspaceMigrationResult mig = new(0, 0, false);
+
+            if (pending.CopyExistingOutputs && !string.IsNullOrWhiteSpace(srcOut) && Directory.Exists(srcOut))
+            {
+                emitEvent("log", new UnpackLogEvent("info", "Workspace", $"任务结束，正在将输出文件自动迁入工作区「{ws.Manifest.Name}」..."));
+                mig = await _workspaceService.MigrateOutputDirectoryAsync(
+                    srcOut,
+                    ws.OutputDir,
+                    pending.DeleteSourceAfterCopy,
+                    (done, total, rel) => EmitThrottledProgress(
+                        new UnpackProgressEvent("stage", done, total, done, 0, 0, rel, $"正在迁入工作区 ({done}/{total})"),
+                        emitEvent));
+            }
+
+            var combinedLogs = new List<string>(pending.SessionLogsSnapshot);
+            if (liveTaskLogs is { Count: > 0 }) combinedLogs.AddRange(liveTaskLogs);
+            string? savedLogPath = combinedLogs.Count > 0
+                ? _workspaceService.WriteSessionLog(ws.LogsDir, combinedLogs, lastRun.TaskKind)
+                : null;
+
+            if (!string.IsNullOrWhiteSpace(inputPath)) ws.Manifest.InputPath = inputPath;
+            ws.Manifest.LastRun = lastRun with { LogFileName = savedLogPath is not null ? Path.GetFileName(savedLogPath) : null };
+            _workspaceService.SaveManifest(ws);
+
+            _activeWorkspace = ws;
+            _resourceHandler.PreviewRoot = ws.OutputDir;
+
+            emitEvent("log", new UnpackLogEvent("ok", "Workspace", $"已自动保存到工作区「{ws.Manifest.Name}」({ws.RootDir}，迁入 {mig.CopiedFiles} 个文件)"));
+            emitEvent("workspacePromoted", new
+            {
+                workspace = ws,
+                migratedFiles = mig.CopiedFiles,
+                migratedBytes = mig.CopiedBytes,
+                sourceDeleted = mig.SourceDeleted
+            });
+            return ws;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Deferred workspace promotion failed");
+            emitEvent("log", new UnpackLogEvent("err", "Workspace", $"自动保存到工作区失败: {ex.Message}"));
+            return null;
+        }
     }
 
     private WorkspaceInfo SaveWorkspaceState(JsonElement param)

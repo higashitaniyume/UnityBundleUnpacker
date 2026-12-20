@@ -71,6 +71,21 @@ export interface WorkspaceDirectoryCheck {
   suggestedSubfolderName: string;
 }
 
+export interface WorkspacePromoteResult {
+  workspace: WorkspaceInfo;
+  deferred: boolean;
+  migratedFiles: number;
+  migratedBytes: number;
+  sourceDeleted: boolean;
+}
+
+export interface WorkspacePromotedEvent {
+  workspace: WorkspaceInfo;
+  migratedFiles: number;
+  migratedBytes: number;
+  sourceDeleted: boolean;
+}
+
 export interface AboutInfo {
   appName: string;
   version: string;

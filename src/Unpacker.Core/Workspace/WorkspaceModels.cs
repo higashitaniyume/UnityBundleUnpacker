@@ -70,3 +70,9 @@ public sealed record WorkspaceLogFileEntry(
     long SizeBytes,
     string ModifiedUtc
 );
+
+public sealed record WorkspaceMigrationResult(
+    int CopiedFiles,
+    long CopiedBytes,
+    bool SourceDeleted
+);

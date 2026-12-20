@@ -29,6 +29,7 @@ export function IdeTitleBar({ panels, onFocusOrOpenPanel, onApplyLayoutPreset }:
   const {
     viewMode,
     workspace,
+    pendingWorkspaceSave,
     inputPath,
     outputDir,
     scanning,
@@ -39,6 +40,8 @@ export function IdeTitleBar({ panels, onFocusOrOpenPanel, onApplyLayoutPreset }:
     windowMaximized,
     windowActive,
     setNewWorkspaceDialogOpen,
+    openWorkspaceDialog,
+    saveActiveWorkspaceNow,
     setAboutDialogOpen,
     pickWorkspaceFolderAndOpen,
     pickWorkspaceManifestAndOpen,
@@ -62,7 +65,11 @@ export function IdeTitleBar({ panels, onFocusOrOpenPanel, onApplyLayoutPreset }:
 
   const titleLabel = (() => {
     if (viewMode === 'welcome') return 'Unity Bundle Unpacker';
-    const wsPrefix = workspace ? `[工作区: ${workspace.manifest.name}] ` : '';
+    const wsPrefix = workspace
+      ? `[工作区: ${workspace.manifest.name}] `
+      : pendingWorkspaceSave
+        ? `[预约保存 → ${pendingWorkspaceSave.manifest.name}] `
+        : '[临时会话] ';
     if (inputPath.trim()) {
       const { leaf } = splitPathLeaf(inputPath);
       return `${wsPrefix}${leaf} — Unity Bundle Unpacker`;
@@ -126,8 +133,15 @@ export function IdeTitleBar({ panels, onFocusOrOpenPanel, onApplyLayoutPreset }:
                 >
                   <span>打开工作区清单 (ubu.json / udu.json)...</span>
                 </Menubar.Item>
-                {workspace && (
+                {workspace ? (
                   <>
+                    <Menubar.Item
+                      className={itemCls}
+                      onSelect={() => saveActiveWorkspaceNow()}
+                    >
+                      <span>保存当前工作区状态 (ubu.json)</span>
+                      <span className="text-[11px] opacity-60">Ctrl+S</span>
+                    </Menubar.Item>
                     <Menubar.Item
                       className={itemCls}
                       onSelect={() => bridge.call('shell.openPath', { path: workspace.rootDir })}
@@ -148,6 +162,19 @@ export function IdeTitleBar({ panels, onFocusOrOpenPanel, onApplyLayoutPreset }:
                       <span>关闭当前工作区</span>
                     </Menubar.Item>
                   </>
+                ) : (
+                  <Menubar.Item
+                    className={itemCls}
+                    onSelect={() => openWorkspaceDialog('save-session')}
+                    disabled={viewMode === 'welcome'}
+                  >
+                    <span>
+                      {pendingWorkspaceSave
+                        ? `修改预约保存目标 (${pendingWorkspaceSave.manifest.name})...`
+                        : '将当前会话保存到工作区...'}
+                    </span>
+                    <span className="text-[11px] opacity-60">Ctrl+S</span>
+                  </Menubar.Item>
                 )}
                 <Menubar.Separator className={sepCls} />
                 <Menubar.Item
