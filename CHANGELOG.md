@@ -1,6 +1,6 @@
 # 更新日志
 
-## 未发布 (Unreleased)
+## v1.2.0 (2026-12-20)
 
 ### FFmpeg 运行环境检测
 - 在「运行环境」面板、底部状态栏、「关于」弹窗及命令行 `ubuc env` 中新增 `ffmpeg` 与 `ffprobe` 自动探测（支持系统 `PATH`、Chocolatey、Winget、Scoop 及程序目录 `tools/ffmpeg`），并展示版本与编码器支持状态（`libx264`、`libvpx-vp9`）。
